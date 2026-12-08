@@ -43,6 +43,10 @@ EDGE_MARGIN = 15.0
 # Keys of a preset file that are not settings
 _META = {"name", "inherits", "instantiation", "setting_id", "type", "from", "description", "version",
          "is_custom_defined", "filament_id", "base_id", "renamed_from"}
+# Bed plate (curr_bed_type) -> the filament setting with its bed temperature on that plate
+_PLATE_TEMP = {"Textured PEI Plate": "textured_plate_temp", "Cool Plate": "cool_plate_temp",
+               "Engineering Plate": "eng_plate_temp", "High Temp Plate": "hot_plate_temp",
+               "Supertack Plate": "supertack_plate_temp", "3D Effect Plate": "effect_plate_temp"}
 # The 3MF core namespace
 _NS = 'xmlns="http://schemas.microsoft.com/3dmanufacturing/core/2015/02"'
 
@@ -70,8 +74,11 @@ def where():
         return {"installed": False}
     conf = _studio_conf()
     fil = conf.get("filaments") or []
+    prof = Profiles()
+    printer = conf.get("machine") or DEFAULT_PRINTER
+    procs = printer_processes(prof, printer, prof.load("machine", printer)) if prof.available else []
     return {"installed": True, "program": " ".join(inst["cmd"]), "kind": inst["kind"], "printer": conf.get("machine"), "process": conf.get("process"),
-            "filament": fil[0] if fil else None}
+            "filament": fil[0] if fil else None, "processes": procs}
 
 
 def check_value(key, value):
@@ -456,6 +463,10 @@ def _text(v):
     return str(v)
 
 
+def _as_list(v):
+    return v if isinstance(v, list) else [] if v is None else [v]
+
+
 def _nozzle_suffix(printer):
     m = re.search(r"(\d\.\d) nozzle", printer)
     return m.group(1) if m else "0.4"
@@ -470,22 +481,45 @@ def _short_model(model):
     return model.replace("Bambu Lab ", "")
 
 
-def pick_process(profiles, printer, machine, layer):
-    """The Standard process preset of the printer, for the layer height if there is one."""
+def printer_processes(profiles, printer, machine):
+    """The process presets made for the printer and its nozzle."""
     short = _short_model(_printer_model(machine, printer))
     nz = _nozzle_suffix(printer)
-    suffix = f" {nz} nozzle" if nz != "0.4" else ""
-    layers = [layer] if layer else []
-    layers.append(0.2 if nz == "0.4" else None)
-    for lh in layers:
-        if lh is None:
-            continue
-        for quality in ("Standard", "Balanced Quality", "High Quality"):
-            n = f"{lh:.2f}mm {quality} @BBL {short}{suffix}"
-            if profiles.has("process", n):
-                return n
-    cands = [n for n in profiles.names("process") if f"@BBL {short}{suffix}" in n and "Standard" in n]
-    return cands[0] if cands else None
+    end = f"@BBL {short}" + (f" {nz} nozzle" if nz != "0.4" else "")
+    return [n for n in profiles.names("process") if n.endswith(end)]
+
+
+def pick_process(profiles, printer, machine, layer, quality=None):
+    """A process preset of the printer: for the layer height (default 0.2 mm on a 0.4 nozzle) and the quality
+    ("Standard", "High Quality", "Strength", ...; without one Standard, else the nearest the printer has). With a
+    quality the printer has no preset for at all: None."""
+    own = printer_processes(profiles, printer, machine)
+    nz = _nozzle_suffix(printer)
+    qualities = [quality] if quality else ["Standard", "Balanced Quality", "High Quality"]
+    for lh in [layer] if layer else [0.2] if nz == "0.4" else []:
+        for q in qualities:
+            hit = [n for n in own if n.lower().startswith(f"{lh:.2f}mm {q} @".lower())]
+            if hit:
+                return hit[0]
+    # No preset for that layer height: the same quality at the nearest layer height
+    want = layer or 0.2
+    cands = [n for n in own if any(f" {q} @".lower() in n.lower() for q in qualities)]
+    if not cands and not quality:
+        cands = own
+    def lh_of(n):
+        m = re.match(r"(\d+(?:\.\d+)?)mm", n)
+        return float(m.group(1)) if m else 0.2
+    return min(cands, key=lambda n: abs(lh_of(n) - want)) if cands else None
+
+
+def resolve_process(profiles, query, printer, machine, layer):
+    """A process preset from its full name or a short one: "High Quality", "0.12mm High Quality", "Strength"."""
+    if profiles.has("process", query):
+        return query
+    m = re.match(r"\s*(\d+(?:\.\d+)?)\s*mm\s*(.*?)\s*$", query)
+    lh, quality = (float(m.group(1)), m.group(2)) if m else (layer, query.strip())
+    quality = re.sub(r"\s*@.*$", "", quality or "")  # "High Quality @BBL X1C" for another printer: the quality only
+    return pick_process(profiles, printer, machine, lh, quality or None)
 
 
 def pick_filament(profiles, query, printer, machine):
@@ -531,6 +565,13 @@ def build_project_settings(cfg, profiles=None):
         warnings.append(f"printer preset {printer!r} not found in Bambu Studio's profiles, using only the settings given")
     layer = (cfg.get("settings") or {}).get("layer_height")
     process_name = cfg.get("process") or (conf.get("process") if not layer and conf.get("machine") == printer else None)
+    if profiles.available and process_name and not profiles.has("process", process_name):
+        asked = process_name
+        process_name = resolve_process(profiles, asked, printer, machine, layer)
+        if not process_name:
+            own = printer_processes(profiles, printer, machine)
+            warnings.append(f"no process preset {asked!r} for {printer!r}, using the Standard one. It has: "
+                            + ", ".join(own))
     if profiles.available and not process_name:
         process_name = pick_process(profiles, printer, machine, layer)
     process = profiles.load("process", process_name) if process_name and profiles.available else None
@@ -575,6 +616,14 @@ def build_project_settings(cfg, profiles=None):
     bad = check_value("curr_bed_type", out["curr_bed_type"])
     if bad:
         warnings.append(f"bed_type: {bad}")
+    elif filament:
+        # A filament preset marks the plates it is not made for with a bed temperature of 0 (PETG on the Cool Plate):
+        # Bambu Studio then refuses to slice, so say it now and name the plates that work
+        temp = lambda plate: str((_as_list(filament.get(_PLATE_TEMP.get(plate, ""))) or ["?"])[0])
+        if temp(out["curr_bed_type"]) == "0":
+            ok = [p for p in _PLATE_TEMP if temp(p) not in ("0", "?")]
+            warnings.append(f"{filament_name} is not made for the {out['curr_bed_type']} (Bambu Studio will refuse to "
+                            f"slice); set \"bed_type\" to one of: {', '.join(ok)}")
 
     changed = {"printer": [], "process": [], "filament": []}
     known = set(out)

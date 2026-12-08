@@ -478,6 +478,11 @@ def cmd_bambu_settings(args):
             print(f"Bambu Studio: installed ({w['program']})")
             for k in ("printer", "process", "filament"):
                 print(f"selected {k}: {w[k] or 'unknown'}")
+            if w.get("processes"):
+                print("process presets for this printer (\"process\" in print-settings.json, short names work: "
+                      "\"High Quality\", \"0.12mm High Quality\"):")
+                for n in w["processes"]:
+                    print(f"  {n}")
         return 0
     if not args.query:
         print("Give words to search for, or --where", file=sys.stderr)
