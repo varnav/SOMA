@@ -495,24 +495,33 @@ export class ProjectController {
    */
   async exportModel(format: string, part: string | null, mesh?: unknown, assembly = false): Promise<ExportResult> {
     const s = this.need();
+    // "bambu3mf": a Bambu Studio project with the settings from print-settings.json (`soma export --bambu`). All parts
+    // go onto one plate in one file, so it is saved like a single part.
+    const bambu = format === 'bambu3mf';
+    if (bambu) format = '3mf';
     if (!/^[a-z0-9]{2,5}$/.test(format)) return { ok: false, files: [], error: `Unknown format: ${format}` };
     if (assembly && (format !== 'step' || part)) return { ok: false, files: [], error: 'Only STEP can hold the whole model in one file.' };
-    const meshArgs = MESH_EXPORT_FORMATS.includes(format) ? meshExportArgs(mesh) : [];
+    // A Bambu project is always in mm with Z up: only the mesh density applies
+    const meshArgs = bambu ? meshExportArgs(mesh).filter((_, i, a) => a[i] === '--detail' || a[i - 1] === '--detail')
+      : MESH_EXPORT_FORMATS.includes(format) ? meshExportArgs(mesh) : [];
     const last = getAppState(s.id).exportDir;
     const startDir = last && fs.existsSync(last) ? last : documentsDir();
     const modelName = safeFileName(readProjectJson(s.id)?.name ?? 'Model');
-    const single = !!part || assembly;
+    const single = !!part || assembly || bambu;
     const target = await chooseExportTarget(this.getWin(), part
       ? { kind: 'file', title: `Export “${part}”`, defaultPath: path.join(startDir, `${safeFileName(part)}.${format}`), ext: format }
       : assembly
         ? { kind: 'file', title: 'Export the model as one STEP file', defaultPath: path.join(startDir, `${modelName}.step`), ext: 'step' }
-        : { kind: 'dir', title: 'Choose a folder for the export', defaultPath: startDir });
+        : bambu
+          ? { kind: 'file', title: 'Export all parts as one Bambu Studio project', defaultPath: path.join(startDir, `${modelName}.3mf`), ext: '3mf' }
+          : { kind: 'dir', title: 'Choose a folder for the export', defaultPath: startDir });
     if (!target) return { ok: false, files: [], cancelled: true };
     let tmp: string | null = null;
     try {
       tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'soma-export-'));
       // `--` vor dem Namen: Bauteilnamen dürfen mit einem Minus beginnen, ohne als Option zu gelten
-      const args = ['export', '--format', format, ...meshArgs, '--project', s.dir, '--out', tmp, ...(part ? ['--', part] : assembly ? ['--assembly'] : ['--all'])];
+      const bambuArgs = bambu ? ['--bambu', ...(part ? [] : ['--plate'])] : [];
+      const args = ['export', '--format', format, ...meshArgs, ...bambuArgs, '--project', s.dir, '--out', tmp, ...(part ? ['--', part] : assembly ? ['--assembly'] : ['--all'])];
       const r = await runSoma(args, s.dir, 10 * 60 * 1000);
       if (!r.ok) {
         const msg = (r.err || r.out).trim().split(/\r?\n/).slice(-3).join('\n');
