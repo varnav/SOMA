@@ -1287,7 +1287,7 @@ function scheduleThumb(): void {
 }
 
 const versions = new VersionsBar({
-  dots: $('vdots'), info: $('vinfo'), problem: $('vproblem'), restore: $<HTMLButtonElement>('btn-restore'), live: $<HTMLButtonElement>('btn-live'),
+  dots: $('vdots'), info: $('vinfo'), problem: $('vproblem'), restore: $<HTMLButtonElement>('btn-restore'), clone: $<HTMLButtonElement>('btn-clone-version'), live: $<HTMLButtonElement>('btn-live'),
   banner: $('preview-banner'), bannerTitle: $('bn-title'), bannerSub: $('bn-sub'), viewer: $('viewer'),
 }, {
   async show(res: PreviewResult | null, restored = false) {
@@ -1303,6 +1303,7 @@ const versions = new VersionsBar({
   toast,
   beforeRestore: () => leaveEditor('Restore version'), // Wiederherstellen ersetzt Dateien
   busy: (title, cancel) => busy.show(title, cancel),
+  clone: (hash) => doClone(hash),
 });
 
 /**
@@ -1665,6 +1666,26 @@ $('btn-reveal').addEventListener('click', () => void api.project.reveal(true));
 $('btn-reveal-menu').addEventListener('click', () => void api.project.reveal());
 $('btn-reveal-work').addEventListener('click', () => void api.project.reveal(true));
 $('btn-workdir').addEventListener('click', () => { if (project) void api.project.reveal(true); });
+// Clone: the version shown in the timeline, otherwise the model as it is now
+$('btn-clone').addEventListener('click', () => void doClone(versions.previewed?.hash));
+
+/** A new model from this one (without `hash` as it is now, saved first; with `hash` that version), with its own history. */
+async function doClone(hash?: string): Promise<void> {
+  if (!project || loading.active || saving) return;
+  if (!hash) {
+    // Like Save: the inputs in the editor first, so the original and its copy have them
+    const c = await code.saveAll();
+    if (!c.ok) { toast('Not everything in the editor could be saved (see the note in the code). So the model is not cloned.', 'error'); return; }
+  } else if (!(await leaveEditor('Clone version'))) return; // the copy opens in this window
+  const r = await api.project.clone(hash).catch((e: unknown) => ({ cancelled: false, opened: false, error: e instanceof Error ? e.message : String(e) }));
+  if (r.error) toast(r.error, 'error');
+  if (!r.opened) return;
+  project = await api.project.current(); // named after the copy's file
+  $('doc-name').textContent = project.name;
+  tree.setTitle(fileView.title ?? project.name);
+  void refreshSaveState();
+  if (!r.error) toast(`This is the copy, a new model: ${project.name}. The original stays under Recent${hash ? '' : ', saved'}.`, 'info');
+}
 $('btn-start').addEventListener('click', () => showStart(true));
 $('btn-home').addEventListener('click', () => showStart(true));
 // Versionsnummer (E68): neben dem Namen auf der Startseite und im Hinweis des Logos

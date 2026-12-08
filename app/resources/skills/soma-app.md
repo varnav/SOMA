@@ -29,7 +29,7 @@ builds it and shows it in 3D. You check the result, point at things, and ask for
 1. **Model menu**: new model, new from CadQuery script, open, recent models, save as. Next to it: whether the model is saved.
 2. **Build status**: "Built" when the model is up to date, "Build failed" if the code has an error. Click for details. With "Auto on" the model is rebuilt whenever the code changes.
 3. **Columns**: show or hide the sidebar, the code and the agent (Ctrl 1, Ctrl 2, Ctrl 3).
-4. **Import**: add files such as STEP or FreeCAD models, images or sketches to `inputs/`, where the agent can use them. Dragging files or folders into the window does the same. A `.soma` file can become a component instead (see Components). The folder icon left of it opens the working folder (`model.py`, `inputs/`, `exports/`) in the file manager.
+4. **Import**: add files such as STEP or FreeCAD models, images or sketches to `inputs/`, where the agent can use them. Dragging files or folders into the window does the same. A `.soma` file can become a component instead (see Components). The folder icon left of it opens the working folder (`model.py`, `inputs/`, `exports/`) in the file manager. The copy icon next to the folder clones the model: it saves the model, asks for the name of the copy (`<name> copy.soma` next to the original is suggested), then opens the copy as a new model. The copy's history starts fresh with one first version; the original keeps its own. While an older version is shown in the timeline, it clones that version instead (see Saving and history). A model opened as a folder is copied in the file manager instead.
 5. **Export**: write parts as STL, STEP and other formats.
 6. **Save**: saves the model as a .soma file and adds a version to the history (Ctrl S).
 7. **Sidebar**: parameters, files, analysis, animation, skills, help and settings.
@@ -328,6 +328,10 @@ Lines mark sharp edges and open borders. Section and Explode work, Measure does 
 2. **Back to now**: leaves the preview.
 3. **Restore**: makes the version you are looking at the current one. It is added as a new version, nothing is lost.
 
+**Clone** next to Restore starts a new model from the version you are looking at: SOMA asks for its name, then opens
+it with a history of its own. The model you cloned from stays as it is. The copy icon in the top bar does the same while
+a version is shown, otherwise it clones the model as it is now.
+
 The first look at an older version of a large model can take a few minutes: SOMA reads the STEP file of that version.
 The viewer shows that it is loading, **Cancel** or Esc stops it. Versions the agent built and committed in this session
 open at once.
@@ -386,7 +390,7 @@ The folder itself is the model: there is no .soma file to save, and your files s
   for SOMA to `AGENTS.md` and a line pointing to it to `CLAUDE.md`, or creates the two files. Changed files are backed up
   first. Packages the model needs go into `.soma/requirements.txt`, a `requirements.txt` of yours stays as it is.
 - **Git:** SOMA creates no repository and commits nothing here. If the folder is a repository, the history shows its
-  commits. A version shows in the viewer if its commit contains `output/model.step`. **Restore** is not available:
+  commits. A version shows in the viewer if its commit contains `output/model.step`. **Restore** and **Clone** are not available:
   commit yourself or ask the agent. Without a repository of its own (no Git, or the folder sits inside a larger
   repository) the history stays empty and says why.
 - **Saving:** Ctrl S writes the editor's changes into the folder. **Export › Everything as ZIP** makes a copy as a file,

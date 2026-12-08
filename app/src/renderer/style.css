@@ -1629,7 +1629,7 @@ body.compact .side-close { display:none; }
 body.compact .top { gap:6px; padding-right:8px; }
 body.compact .top > .logo { width:44px; }
 body.compact .docname b { max-width:none; }
-body.compact .top :is(#layout, #btn-import, #btn-workdir, .savestate, .btn.primary .kbd, #status-detail, #auto-label) { display:none; }
+body.compact .top :is(#layout, #btn-import, #btn-workdir, #btn-clone, .savestate, .btn.primary .kbd, #status-detail, #auto-label) { display:none; }
 body.compact .top > .grow:first-of-type { display:none; }
 body.compact .pill .main { padding:0 10px; }
 body.compact .pill .auto { padding:0 10px 0 8px; }
