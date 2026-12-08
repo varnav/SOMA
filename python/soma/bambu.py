@@ -6,8 +6,8 @@ The settings come from `print-settings.json` in the project (or `--print-setting
     {
       "printer": "Bambu Lab P2S 0.4 nozzle",        # optional, default: the printer selected in Bambu Studio
       "process": "0.20mm Standard @BBL P2S",        # optional, a process preset to start from
-      "filament": "Bambu PETG HF",                  # optional, a filament preset (or its short name)
-      "settings": {"layer_height": 0.16, "wall_loops": 3, "sparse_infill_density": "25%", "enable_support": 1},
+      "filament": "Bambu PLA Basic",                # optional (the default), a filament preset or its short name
+      "settings": {"layer_height": 0.2, "wall_loops": 3, "sparse_infill_density": "15%", "sparse_infill_pattern": "gyroid"},
       "objects": {"Lid": {"enable_support": 1, "support_type": "tree(auto)"}},   # per part, overrides "settings"
       "rotate": [0, 180, 0],                        # degrees about X, Y, Z before the part is put on the bed
       "bed_type": "Textured PEI Plate"              # optional
