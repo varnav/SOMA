@@ -95,5 +95,58 @@ def overhang_faces(part):
 ```
 
 Curved faces (holes, fillets underneath) are not covered here. `soma analyze overhang --threshold {{overhang}}` and
-`soma analyze thickness --threshold {{min_wall}}` check every spot, curved faces too (skill for analysis). Export each
-printable part as STL or 3MF: `soma export "Lid" --format 3mf`. References are not printed.
+`soma analyze thickness --threshold {{min_wall}}` check every spot, curved faces too (skill for analysis). Export the
+printable parts as STL or 3MF. For a Bambu Lab printer put them all into one 3MF file (see below), otherwise one file
+per part: `soma export "Lid" --format 3mf`. References are not printed.
+
+## Bambu Lab printers: a ready-to-slice project
+
+The model is only half of the job: the print settings decide whether it comes out well. Before you start the
+design, run `soma bambu-settings --where`. If Bambu Studio is installed (or the user says they print on a Bambu Lab
+printer), plan the print settings together with the model, as part of the task:
+
+1. While designing, note what the part needs: strength (walls, infill), look (layer height, seam), overhangs (support,
+   orientation), material (filament), bed adhesion (brim).
+2. When the model is final, write `print-settings.json` with those choices and export with
+   `soma export --all --format 3mf --bambu --plate`: **one 3MF file with everything on one plate**, not one file per
+   part, so the user opens one file and prints. Use the printer from `--where` (not its selected filament:
+   that is only what the user printed last) unless the user said otherwise. The filament is Bambu PLA Basic, the
+   default when `filament` is left out. Take another one only when the part needs it: PETG or ASA for heat,
+   outdoor use or toughness, TPU for flexible parts, or what the user asks for.
+3. Tell the user in the answer what you chose and why, in a short list, and that the 3MF opens in Bambu Studio with
+   these settings. Do not make them click through the settings.
+
+If Bambu Studio is not installed and the user has not named a printer, skip this and export STL or 3MF as before.
+
+Write the print settings you recommend into `print-settings.json` in the project, then run
+`soma export "Lid" --format 3mf --bambu`. The 3MF opens in Bambu Studio with those settings applied, the part
+centered on the plate, so the user does not click through them. Put the same values in `NOTES.md`.
+
+```json
+{
+  "printer": "Bambu Lab P2S 0.4 nozzle",
+  "filament": "Bambu PETG HF",
+  "settings": {"layer_height": 0.16, "wall_loops": 3, "sparse_infill_density": "25%",
+               "sparse_infill_pattern": "gyroid", "enable_support": 1, "support_type": "tree(auto)"},
+  "objects": {"Lid": {"brim_type": "outer_only", "brim_width": 5}},
+  "rotate": [0, 0, 0],
+  "bed_type": "Textured PEI Plate"
+}
+```
+
+- `printer`, `filament`, `process` are optional Bambu Studio preset names (a short filament name like `PETG HF` or
+  `PLA Basic` is looked up for the printer). Without `printer` the one selected in Bambu Studio is used, without
+  `filament` Bambu PLA Basic.
+- `settings` uses Bambu Studio's own names: `layer_height`, `initial_layer_print_height`, `wall_loops`,
+  `top_shell_layers`, `bottom_shell_layers`, `sparse_infill_density`, `sparse_infill_pattern`, `enable_support`,
+  `support_type`, `support_threshold_angle`, `brim_type`, `brim_width`, `seam_position`, `ironing_type`,
+  `outer_wall_speed`, `nozzle_temperature`. Numbers, `"25%"` and 0/1 are all fine. Do not guess names or values:
+  `soma bambu-settings infill pattern` (or a name, `soma bambu-settings sparse_infill_pattern`) lists the matching
+  settings with their meaning, allowed values, range and default. The export warns about unknown names and values
+  that are out of range or not one of the choices.
+- `objects` overrides settings for one part (key = part name); `rotate` turns the part before it goes on the bed.
+- Needs Bambu Studio installed (found automatically; its presets fill in every other setting). Check the warnings
+  the command prints. `soma export --all --format 3mf --bambu --plate` puts every part on one plate in one file
+  (warns when they do not fit). Always try this first. Only when it warns that the parts do not fit on one plate, or
+  the user wants separate prints, export the parts one by one (`--plate` left out, or `soma export "Lid" ...`), and
+  say so in the answer. Per-part settings go under `objects` in `print-settings.json`, the one file takes them along.

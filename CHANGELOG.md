@@ -9,6 +9,7 @@ the version is bumped.
 ### Added
 
 - Show the working folder in the file manager: the folder icon at the top of the Files panel now opens the working folder (before, it selected the model file), the model menu has "Show working folder" next to "Show in Explorer" (which still selects the `.soma` file), and every card under Recent has an icon next to the bin that opens that model's working folder.
+- Bambu Studio projects: `soma export <Part> --format 3mf --bambu` writes a 3MF that opens in Bambu Studio with the print settings the agent chose (layer height, walls, infill, supports, filament, bed plate, per-part overrides) from `print-settings.json`, the part centered on the plate. `--plate` puts all parts on one plate in one file. Export > "3MF · Bambu Studio" does the same from the app (one part, or all parts on one plate). Bambu Studio is found automatically (Windows registry and program folders, PATH, on Linux also its launcher files, AppImages in the usual folders and Flatpak, or `SOMA_BAMBU_STUDIO`); its presets fill in every setting the agent does not name. The 3D printing skill tells the agent how to write the file. `soma bambu-settings` looks up Bambu Studio's settings (meaning, allowed values, range, default; taken from its source, AGPL-3.0, listed in THIRD_PARTY_NOTICES.md), and the export checks the agent's values against it. Tested on Windows with Bambu Studio 2.4 and a P2S.
 
 ## [1.1.0] - 2026-11-29
 
