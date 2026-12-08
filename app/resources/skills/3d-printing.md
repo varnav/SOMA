@@ -119,20 +119,28 @@ printer), plan the print settings together with the model, as part of the task:
 If Bambu Studio is not installed and the user has not named a printer, skip this and export STL or 3MF as before.
 
 Write the print settings you recommend into `print-settings.json` in the project, then run
-`soma export "Lid" --format 3mf --bambu`. The 3MF opens in Bambu Studio with those settings applied, the part
-centered on the plate, so the user does not click through them. Put the same values in `NOTES.md`.
+`soma export --all --format 3mf --bambu --plate`. The 3MF opens in Bambu Studio with those settings applied, all
+parts on one plate, so the user does not click through them. Put the same values in `NOTES.md`.
+
+A good start for a functional part in PLA; change only what the part needs:
 
 ```json
 {
   "printer": "Bambu Lab P2S 0.4 nozzle",
-  "filament": "Bambu PETG HF",
-  "settings": {"layer_height": 0.16, "wall_loops": 3, "sparse_infill_density": "25%",
-               "sparse_infill_pattern": "gyroid", "enable_support": 1, "support_type": "tree(auto)"},
-  "objects": {"Lid": {"brim_type": "outer_only", "brim_width": 5}},
+  "filament": "Bambu PLA Basic",
+  "settings": {"layer_height": 0.2, "wall_loops": 3, "sparse_infill_density": "15%",
+               "sparse_infill_pattern": "gyroid"},
+  "objects": {"Lid": {"brim_type": "outer_only", "brim_width": 5},
+              "Hook": {"enable_support": 1, "support_type": "tree(auto)"}},
   "rotate": [0, 0, 0],
   "bed_type": "Textured PEI Plate"
 }
 ```
+
+Infill: 15 % is Bambu's own default and right for most parts. About 10 % for display pieces that carry no load,
+20 to 25 % for parts under load, rarely more: strength grows much more slowly than weight and print time above that.
+For strength, add walls first (`wall_loops` 3 to 4, more top and bottom layers): the outer shell carries most of the
+load, so an extra wall does more than extra infill. Gyroid is strong in every direction; grid prints faster.
 
 - `printer`, `filament`, `process` are optional Bambu Studio preset names (a short filament name like `PETG HF` or
   `PLA Basic` is looked up for the printer). Without `printer` the one selected in Bambu Studio is used, without
