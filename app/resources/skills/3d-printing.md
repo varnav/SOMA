@@ -122,33 +122,31 @@ Write the print settings you recommend into `print-settings.json` in the project
 `soma export --all --format 3mf --bambu --plate`. The 3MF opens in Bambu Studio with those settings applied, all
 parts on one plate, so the user does not click through them. Put the same values in `NOTES.md`.
 
-A good start for a functional part in PLA; change only what the part needs:
+A good start for a functional part in PLA (the 0.20mm Standard preset, 15 % infill, plus three walls and gyroid);
+change only what the part needs:
 
 ```json
 {
   "printer": "Bambu Lab P2S 0.4 nozzle",
   "filament": "Bambu PLA Basic",
-  "settings": {"layer_height": 0.2, "wall_loops": 3, "sparse_infill_density": "15%",
-               "sparse_infill_pattern": "gyroid"},
+  "settings": {"wall_loops": 3, "sparse_infill_pattern": "gyroid"},
   "objects": {"Lid": {"brim_type": "outer_only", "brim_width": 5},
-              "Hook": {"enable_support": 1, "support_type": "tree(auto)"}},
+              "Hook": {"enable_support": 1}},
   "rotate": [0, 0, 0],
   "bed_type": "Textured PEI Plate"
 }
 ```
 
-Infill: 15 % is Bambu's own default and right for most parts. About 10 % for display pieces that carry no load,
-20 to 25 % for parts under load, rarely more: strength grows much more slowly than weight and print time above that.
-For strength, add walls first (`wall_loops` 3 to 4, more top and bottom layers): the outer shell carries most of the
-load, so an extra wall does more than extra infill. Gyroid is strong in every direction; grid prints faster.
+Infill: the presets' 15 % is right for most parts, about 10 % for display pieces that carry no load. For strength
+add walls before infill: the outer shell carries most of the load. Bambu's Strength preset (6 walls, 25 %) is as far
+as it is worth going; strength grows much more slowly than weight and print time beyond that. Gyroid is strong in
+every direction; grid (the Standard preset's) prints faster.
 
-- `printer`, `filament`, `process` are optional Bambu Studio preset names (a short filament name like `PETG HF` or
-  `PLA Basic` is looked up for the printer). Without `printer` the one selected in Bambu Studio is used, without
-  `filament` Bambu PLA Basic.
-- `settings` uses Bambu Studio's own names: `layer_height`, `initial_layer_print_height`, `wall_loops`,
-  `top_shell_layers`, `bottom_shell_layers`, `sparse_infill_density`, `sparse_infill_pattern`, `enable_support`,
-  `support_type`, `support_threshold_angle`, `brim_type`, `brim_width`, `seam_position`, `ironing_type`,
-  `outer_wall_speed`, `nozzle_temperature`. Numbers, `"25%"` and 0/1 are all fine. Do not guess names or values:
+- `printer`, `filament`, `process` are optional Bambu Studio preset names; short names are looked up for the
+  printer (`"PETG HF"`, `"High Quality"`). Without `printer` the one selected in Bambu Studio is used, without
+  `filament` Bambu PLA Basic, without `process` the Standard preset for the layer height (0.20 mm without one).
+- `settings` uses Bambu Studio's own names (see "Choosing the settings" below for which ones to use and when).
+  Numbers, `"25%"` and 0/1 are all fine. Do not guess names or values:
   `soma bambu-settings infill pattern` (or a name, `soma bambu-settings sparse_infill_pattern`) lists the matching
   settings with their meaning, allowed values, range and default. The export warns about unknown names and values
   that are out of range or not one of the choices.
@@ -158,3 +156,44 @@ load, so an extra wall does more than extra infill. Gyroid is strong in every di
   (warns when they do not fit). Always try this first. Only when it warns that the parts do not fit on one plate, or
   the user wants separate prints, export the parts one by one (`--plate` left out, or `soma export "Lid" ...`), and
   say so in the answer. Per-part settings go under `objects` in `print-settings.json`, the one file takes them along.
+
+### Choosing the settings
+
+Do not build a profile yourself: Bambu's process presets are tuned for each printer (speeds, accelerations, overhang
+handling, support gaps). Choose the preset for the kind of print with `"process"`, then override only what a preset
+cannot know about this part, and say why. `soma bambu-settings --where` lists the presets of the printer; short
+names work (`"High Quality"`, `"0.12mm High Quality"`, `"Strength"`), the layer height in `settings` picks among them.
+Orientation decides strength more than any setting (layers split apart under load across them, see "Orientation and
+size"), so settle it first.
+
+| The part is ... | `process` | Overrides |
+|---|---|---|
+| A normal functional part (the default) | leave out (0.20mm Standard) | `wall_loops` 3, `sparse_infill_pattern` "gyroid" |
+| Under load (brackets, hooks, mounts) | `"Strength"` where the printer has one | Without it (P1S, P2S): Bambu's Strength values, `wall_loops` 6, `sparse_infill_density` "25%" |
+| On display, looks first | `"0.12mm High Quality"` or `"0.16mm High Quality"` | `ironing_type` "topmost" for a flat top that is seen (flat tops only, it slows the print) |
+| A quick test of size or fit | `"0.24mm Standard"` | none |
+| Overhangs past the limit | | Change the design or orientation first. Else `enable_support` 1 on that part only (`objects`); the preset's tree supports fit |
+| Small footprint, tall, or warps | | `brim_type` "outer_only", `brim_width` 5 on that part; "brim_ears" for the corners of large flat parts |
+
+- **Supports:** leave `support_threshold_angle` to the preset. It counts from the horizontal, not from the vertical
+  like the overhang limit above (overhang 45° from vertical = threshold 45). `support_on_build_plate_only` 1 keeps
+  supports off the part itself where they would be hard to remove.
+- **Fits:** model clearances in the CAD (see "Fits and clearances"), not with `xy_hole_compensation` or
+  `xy_contour_compensation`: those depend on the user's calibration. Bambu's `elefant_foot_compensation` is already on;
+  the chamfer on bed edges still helps.
+- **Temperatures, fans, speeds, flow:** do not set them. The filament preset carries Bambu's tuned values for this
+  printer and nozzle; choose the right filament instead. Only change them when the user asks.
+
+Filament (a short name is enough, `"filament": "PETG HF"`):
+
+| Filament | When | Notes |
+|---|---|---|
+| Bambu PLA Basic | Default: stiff, accurate, easy | Soft above about 55 °C: not in a car, near heat or outdoors |
+| Bambu PLA Matte | Looks: hides layer lines | Slightly weaker than PLA Basic |
+| Bambu PETG HF | Tougher, warm places (to about 70 °C), moisture, light outdoor use | Sticks hard to textured PEI (glue stick as release helps), never the Cool Plate |
+| Bambu ASA | Outdoor, UV, heat to about 95 °C | Needs an enclosed printer (P1S, P2S, X1, H2D, not the A1). Warps: brim, rounded corners |
+| Bambu TPU for AMS | Flexible parts (grips, bumpers, seals) | Works from the AMS. Other TPU must run from the external spool: tell the user |
+| Carbon or glass fiber (PLA-CF, PETG-CF, PA-CF ...) | Stiff, light, matte | Needs a hardened steel nozzle: ask the user before you choose one |
+
+Plate: `bed_type` "Textured PEI Plate" (the default) works with all of these. The export warns when the filament is not
+made for the chosen plate and names the plates that work.
