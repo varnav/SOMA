@@ -1,0 +1,760 @@
+"""Bambu Studio project 3MF: the model plus the print settings an agent chose (layer height, walls, infill, supports,
+filament, ...), so the file opens in Bambu Studio / Bambu Handy ready to slice, without clicking through the settings.
+
+The settings come from `print-settings.json` in the project (or `--print-settings FILE`):
+
+    {
+      "printer": "Bambu Lab P2S 0.4 nozzle",        # optional, default: the printer selected in Bambu Studio
+      "process": "0.20mm Standard @BBL P2S",        # optional, a process preset to start from
+      "filament": "Bambu PETG HF",                  # optional, a filament preset (or its short name)
+      "settings": {"layer_height": 0.16, "wall_loops": 3, "sparse_infill_density": "25%", "enable_support": 1},
+      "objects": {"Lid": {"enable_support": 1, "support_type": "tree(auto)"}},   # per part, overrides "settings"
+      "rotate": [0, 180, 0],                        # degrees about X, Y, Z before the part is put on the bed
+      "bed_type": "Textured PEI Plate"              # optional
+    }
+
+Keys under "settings" and "objects" are Bambu Studio's own setting names (the same as in its exported
+project_settings.config). The presets are read from the installed Bambu Studio (resolving `inherits`), so the file
+carries the complete profile of the printer, not only the changes. Without a Bambu Studio installation the file carries
+the changes and the preset names, and Bambu Studio fills in its defaults when it opens the file.
+"""
+import json
+import os
+import re
+import sys
+import uuid
+import zipfile
+from pathlib import Path
+from xml.sax.saxutils import quoteattr
+
+import numpy as np
+
+SETTINGS_FILE = "print-settings.json"
+# Format version written into the file, Bambu Studio checks the prefix only
+STUDIO_VERSION = "02.04.00.70"
+DEFAULT_PRINTER = "Bambu Lab P2S 0.4 nozzle"
+DEFAULT_BED = "Textured PEI Plate"
+# The filament when the settings name none: the common one, not whatever the user last had selected in Bambu Studio
+DEFAULT_FILAMENT = "Bambu PLA Basic"
+# Space between parts on a plate, mm
+PLATE_GAP = 8.0
+# Distance from the plate's edges, mm: the skirt and the purge line need room, Bambu Studio refuses parts over the edge
+EDGE_MARGIN = 15.0
+# Keys of a preset file that are not settings
+_META = {"name", "inherits", "instantiation", "setting_id", "type", "from", "description", "version",
+         "is_custom_defined", "filament_id", "base_id", "renamed_from"}
+# The 3MF core namespace
+_NS = 'xmlns="http://schemas.microsoft.com/3dmanufacturing/core/2015/02"'
+
+
+_reference = []
+
+
+def reference():
+    """Bambu Studio's description of every setting (label, tooltip, type, allowed values, range, default), generated from
+    its source by python/scripts/gen_bambu_settings.py. {} when the file is missing."""
+    if not _reference:
+        try:
+            data = json.loads((Path(__file__).parent / "data" / "bambu_settings.json").read_text(encoding="utf-8"))
+        except Exception:
+            data = {}
+        data.pop("_source", None)
+        _reference.append(data)
+    return _reference[0]
+
+
+def where():
+    """Facts for the agent: is Bambu Studio installed, which printer, process and filament the user has selected."""
+    inst = find_install()
+    if not inst:
+        return {"installed": False}
+    conf = _studio_conf()
+    fil = conf.get("filaments") or []
+    return {"installed": True, "program": " ".join(inst["cmd"]), "kind": inst["kind"], "printer": conf.get("machine"), "process": conf.get("process"),
+            "filament": fil[0] if fil else None}
+
+
+def check_value(key, value):
+    """A message when the value cannot be right for the setting (not one of its choices, outside its range, not a
+    number), else None. Settings Bambu Studio does not describe are not checked."""
+    d = reference().get(key)
+    if not d:
+        return None
+    vals = value if isinstance(value, list) else [value]
+    for v in vals:
+        s = _text(v)
+        if d.get("values") and d["type"] in ("Enum", "Enums") and s not in d["values"]:
+            return f"{key} = {s!r} is not one of: {', '.join(d['values'])}"
+        if d["type"] in ("Int", "Ints", "Float", "Floats", "Percent", "Percents", "FloatOrPercent"):
+            try:
+                n = float(s.rstrip("%"))
+            except ValueError:
+                return f"{key} = {s!r} is not a number"
+            if "min" in d and n < d["min"] or "max" in d and n > d["max"]:
+                lo, hi = d.get("min", "-"), d.get("max", "-")
+                return f"{key} = {s} is outside the range {lo} to {hi}"
+        if d["type"] in ("Bool", "Bools") and s not in ("0", "1", "true", "false"):
+            return f"{key} = {s!r} must be 0 or 1"
+    return None
+
+
+def describe(key):
+    """One setting as text for the agent, or None."""
+    d = reference().get(key)
+    if not d:
+        return None
+    unit = f" {d['sidetext']}" if d.get("sidetext") else ""
+    lines = [f"{key}: {d.get('label', '')} [{d['type']}{unit}]"
+             + (f", default {d['default']}" if "default" in d else "")
+             + (f", {d.get('category')}" if d.get("category") else "")]
+    if "min" in d or "max" in d:
+        lines.append(f"  range: {d.get('min', '-')} to {d.get('max', '-')}")
+    if d.get("values"):
+        lines.append(f"  values: {', '.join(d['values'])}")
+    if d.get("tooltip"):
+        lines.append("  " + " ".join(d["tooltip"].split()))
+    return "\n".join(lines)
+
+
+class SettingsError(Exception):
+    """The settings file is not usable (message for the user)."""
+
+
+# --- Bambu Studio installation -------------------------------------------------------------------------------------
+
+def _profile_dirs():
+    """Folders with Bambu Studio's system presets (vendor BBL), newest data first: the user's data folder is refreshed
+    by Bambu Studio's own updates and can be newer than the installation."""
+    out = []
+    env = os.environ.get("SOMA_BAMBU_PROFILES")
+    if env:
+        out.append(Path(env))
+    out += [d / "system" / "BBL" for d in _data_dirs()]
+    inst = find_install()
+    if inst and inst["resources"]:
+        out += [inst["resources"] / "profiles" / "BBL"]
+    seen, dirs = set(), []
+    for d in out:
+        if (d / "machine").is_dir() and str(d) not in seen:
+            seen.add(str(d))
+            dirs.append(d)
+    return dirs
+
+
+def _data_dirs():
+    """Folders where Bambu Studio keeps the user's data (BambuStudio.conf, refreshed system presets)."""
+    home = Path.home()
+    if sys.platform == "win32":
+        return [Path(os.environ.get("APPDATA", "")) / "BambuStudio"]
+    if sys.platform == "darwin":
+        return [home / "Library/Application Support/BambuStudio"]
+    return [home / ".config/BambuStudio", home / ".var/app/com.bambulab.BambuStudio/config/BambuStudio"]
+
+
+def _registry_locations():
+    """Install folders and program paths that Windows lists for Bambu Studio (uninstall entries, App Paths)."""
+    if sys.platform != "win32":
+        return []
+    import winreg
+    found = []
+    uninstall = r"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall"
+    for hive, view in ((winreg.HKEY_LOCAL_MACHINE, winreg.KEY_WOW64_64KEY), (winreg.HKEY_LOCAL_MACHINE, winreg.KEY_WOW64_32KEY),
+                       (winreg.HKEY_CURRENT_USER, 0)):
+        try:
+            with winreg.OpenKey(hive, uninstall, 0, winreg.KEY_READ | view) as k:
+                for i in range(winreg.QueryInfoKey(k)[0]):
+                    try:
+                        with winreg.OpenKey(k, winreg.EnumKey(k, i)) as sub:
+                            vals = {}
+                            for n in ("DisplayName", "InstallLocation", "DisplayIcon"):
+                                try:
+                                    vals[n] = winreg.QueryValueEx(sub, n)[0]
+                                except OSError:
+                                    pass
+                            if "bambu studio" in str(vals.get("DisplayName", "")).lower():
+                                found += [str(vals[n]).split(",")[0].strip('"') for n in ("InstallLocation", "DisplayIcon") if vals.get(n)]
+                    except OSError:
+                        continue
+        except OSError:
+            continue
+    return [Path(p) for p in found]
+
+
+def _desktop_exec_paths():
+    """Programs named by Bambu Studio's .desktop launchers (Linux): AppImage launchers and distro packages point at the
+    real file there, wherever it lies."""
+    import shlex
+    import shutil
+    out = []
+    home = Path.home()
+    for d in (home / ".local/share/applications", Path("/usr/share/applications"), Path("/usr/local/share/applications"),
+              home / "Desktop", home / ".local/share/flatpak/exports/share/applications",
+              Path("/var/lib/flatpak/exports/share/applications")):
+        try:
+            files = [f for f in d.glob("*.desktop") if "bambu" in f.name.lower()]
+        except OSError:
+            continue
+        for f in files:
+            try:
+                for line in f.read_text(encoding="utf-8", errors="replace").splitlines():
+                    if line.startswith("Exec="):
+                        toks = [t for t in shlex.split(line[5:]) if not t.startswith("%")]
+                        while toks and (toks[0] == "env" or "=" in toks[0].split("/")[0]):
+                            toks = toks[1:]
+                        if toks:
+                            p = toks[0] if os.path.isabs(toks[0]) else shutil.which(toks[0])
+                            if p:
+                                out.append(Path(p))
+                        break
+            except (OSError, ValueError):
+                continue
+    return out
+
+
+def _appimages():
+    """Bambu Studio AppImages in the places people keep them, newest first (Linux)."""
+    home = Path.home()
+    found = []
+    for d in (home / "Applications", home / "AppImages", home / "Downloads", home / "Desktop", home / ".local/bin",
+              home / "bin", Path("/opt"), Path("/usr/local/bin")):
+        try:
+            found += [f for f in d.glob("*.AppImage") if "bambu" in f.name.lower()]
+        except OSError:
+            continue
+    def mtime(f):
+        try:
+            return f.stat().st_mtime
+        except OSError:
+            return 0
+    return sorted(found, key=mtime, reverse=True)
+
+
+def _exe_candidates():
+    env = os.environ.get("SOMA_BAMBU_STUDIO")
+    cands = [Path(env)] if env else []
+    if sys.platform == "win32":
+        for p in _registry_locations():
+            cands += [p, p / "bambu-studio.exe"]
+        for var in ("ProgramFiles", "ProgramW6432", "ProgramFiles(x86)", "LOCALAPPDATA"):
+            base = os.environ.get(var)
+            if base:
+                base = Path(base) / "Programs" if var == "LOCALAPPDATA" else Path(base)
+                cands += [base / "Bambu Studio" / "bambu-studio.exe", base / "BambuStudio" / "bambu-studio.exe"]
+    elif sys.platform == "darwin":
+        cands += [Path("/Applications/BambuStudio.app/Contents/MacOS/BambuStudio"),
+                  Path.home() / "Applications/BambuStudio.app/Contents/MacOS/BambuStudio"]
+    else:
+        cands += [Path("/opt/BambuStudio/bin/bambu-studio"), Path("/opt/bambu-studio/bin/bambu-studio"),
+                  Path("/usr/local/bin/bambu-studio"), Path("/usr/bin/bambu-studio"), Path("/usr/bin/BambuStudio")]
+        cands += _desktop_exec_paths()
+        cands += _appimages()
+    import shutil
+    for n in ("bambu-studio", "bambu-studio.exe", "BambuStudio"):
+        w = shutil.which(n)
+        if w:
+            cands.append(Path(w))
+    return cands
+
+
+def _resources_of(exe):
+    """The resources folder of an installation (Windows and Linux archives: beside the program, macOS: in the app
+    bundle, Linux packages: under share) or None."""
+    for r in (exe.parent / "resources", exe.parent.parent / "Resources", exe.parent.parent / "resources",
+              exe.parent.parent / "share" / "BambuStudio", Path("/usr/share/BambuStudio"), Path("/usr/share/bambu-studio")):
+        if (r / "profiles").is_dir():
+            return r
+    return None
+
+
+_FLATPAK_ID = "com.bambulab.BambuStudio"
+_install_cache = []
+
+
+def _flatpak_install():
+    """Bambu Studio from Flathub (Linux): run through `flatpak run`. The files for its command line go into the
+    app's own cache folder, the one place inside its sandbox that has the same path as outside."""
+    import shutil
+    fp = shutil.which("flatpak")
+    home = Path.home()
+    installed = any((d / _FLATPAK_ID).is_dir() for d in (home / ".local/share/flatpak/app", Path("/var/lib/flatpak/app")))
+    if not fp or not installed:
+        return None
+    stage = home / ".var" / "app" / _FLATPAK_ID / "cache"
+    return {"exe": None, "cmd": [fp, "run", _FLATPAK_ID], "resources": None, "kind": "flatpak", "stage": stage}
+
+
+def find_install():
+    """Where Bambu Studio is installed: {"exe", "cmd", "resources", "kind", "stage"} or None. Looks at SOMA_BAMBU_STUDIO,
+    the Windows registry, the usual program folders, the PATH, and on Linux launchers (.desktop files), AppImages and
+    Flatpak, once per run. An installation with its resources folder wins over one without (its presets are then read
+    from Bambu Studio's data folder)."""
+    if _install_cache:
+        return _install_cache[0]
+    found, fallback = None, None
+    for c in _exe_candidates():
+        try:
+            if not c.is_file():
+                continue
+        except OSError:
+            continue
+        kind = "appimage" if c.suffix.lower() == ".appimage" else "native"
+        res = None if kind == "appimage" else _resources_of(c)
+        inst = {"exe": c, "cmd": [str(c)], "resources": res, "kind": kind, "stage": None}
+        if res is not None:
+            found = inst
+            break
+        fallback = fallback or inst
+    if found is None and sys.platform.startswith("linux"):
+        fallback = fallback or _flatpak_install()
+    found = found or fallback
+    _install_cache.append(found)
+    return found
+
+
+def studio_exe():
+    """Bambu Studio's program (None for Flatpak, which has no program file to point at, and when not installed)."""
+    inst = find_install()
+    return inst["exe"] if inst else None
+
+
+def _studio_conf():
+    """Bambu Studio's own settings file (only the preset selection is read from it) or {}."""
+    for d in _data_dirs():
+        try:
+            # The file ends with a "# MD5 checksum" comment after the JSON, so read the first JSON value only
+            text = (d / "BambuStudio.conf").read_text(encoding="utf-8")
+            return json.JSONDecoder().raw_decode(text.lstrip())[0].get("presets", {})
+        except Exception:
+            continue
+    return {}
+
+
+class Profiles:
+    """Lookup of system presets by name, with `inherits` resolved."""
+
+    def __init__(self, dirs=None):
+        self.dirs = _profile_dirs() if dirs is None else dirs
+        self._index = {}
+        for kind in ("machine", "process", "filament"):
+            idx = {}
+            for d in reversed(self.dirs):  # earlier folders win
+                for f in (d / kind).glob("*.json") if (d / kind).is_dir() else []:
+                    idx[f.stem] = f
+            self._index[kind] = idx
+
+    @property
+    def available(self):
+        return bool(self.dirs)
+
+    def names(self, kind):
+        return sorted(self._index[kind])
+
+    def has(self, kind, name):
+        return name in self._index[kind]
+
+    def load(self, kind, name, _seen=()):
+        """The flattened preset (parents first, the child overrides) or None."""
+        f = self._index[kind].get(name)
+        if f is None or name in _seen:
+            return None
+        try:
+            data = json.loads(f.read_text(encoding="utf-8"))
+        except Exception:
+            return None
+        merged = {}
+        # Parent first, then the templates it includes (gcode snippets, filament defaults), then its own keys
+        parent = data.get("inherits")
+        if parent:
+            merged.update(self.load(kind, parent, _seen + (name,)) or {})
+        inc = data.get("include")
+        for t in [inc] if isinstance(inc, str) else (inc or []):
+            merged.update(self.load(kind, t, _seen + (name,)) or {})
+        merged.update(data)
+        merged.pop("include", None)
+        return merged
+
+    def studio_defaults(self, machine, process, filament):
+        """The complete project settings of three flattened presets, written by Bambu Studio itself (its command line
+        fills every setting the presets leave out with its defaults). None without Bambu Studio or when it fails."""
+        inst = find_install()
+        if inst is None:
+            return None
+        import subprocess
+        import tempfile
+        stage = inst.get("stage")
+        if stage:
+            stage.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(prefix="soma-bambu-", dir=stage) as tmp:
+            tmp = Path(tmp)
+            files = []
+            for kind, data in (("machine", machine), ("process", process), ("filament", filament)):
+                if data is None:
+                    continue
+                f = tmp / f"{kind}.json"
+                f.write_text(json.dumps({**data, "inherits": "", "type": kind, "from": "system"}), encoding="utf-8")
+                files.append(f)
+            stl = tmp / "dummy.stl"
+            # Bambu Studio's command line rejects a model that is not a solid, a 10 mm cube it accepts
+            import struct
+            cube = [(0, 1, 3), (0, 3, 2), (4, 6, 7), (4, 7, 5), (0, 4, 5), (0, 5, 1), (2, 3, 7), (2, 7, 6), (0, 2, 6),
+                    (0, 6, 4), (1, 5, 7), (1, 7, 3)]
+            corner = [((i >> 2) * 10.0, ((i >> 1) & 1) * 10.0, (i & 1) * 10.0) for i in range(8)]
+            stl.write_bytes(b"cube".ljust(80, b" ") + struct.pack("<I", len(cube)) + b"".join(
+                struct.pack("<12fH", 0, 0, 0, *corner[a], *corner[b], *corner[c], 0) for a, b, c in cube))
+            out = tmp / "settings.json"
+            args = [*inst["cmd"], "--load-settings", ";".join(str(f) for f in files if f.name != "filament.json")]
+            if (tmp / "filament.json").exists():
+                args += ["--load-filaments", str(tmp / "filament.json")]
+            args += ["--export-settings", str(out), str(stl)]
+            env = dict(os.environ)
+            if inst["kind"] == "appimage":
+                env["APPIMAGE_EXTRACT_AND_RUN"] = "1"  # runs without FUSE
+            if sys.platform.startswith("linux") and not (env.get("DISPLAY") or env.get("WAYLAND_DISPLAY")):
+                import shutil
+                if shutil.which("xvfb-run"):
+                    args = ["xvfb-run", "-a", *args]  # its GUI toolkit wants a display even on the command line
+            try:
+                subprocess.run(args, capture_output=True, timeout=180, cwd=tmp, env=env)
+                return json.loads(out.read_text(encoding="utf-8"))
+            except Exception:
+                return None
+
+
+# --- settings file -------------------------------------------------------------------------------------------------
+
+def read_settings(path):
+    """Reads and checks the settings file. Returns the dict or raises SettingsError."""
+    try:
+        data = json.loads(Path(path).read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        raise SettingsError(f"{path} not found")
+    except Exception as e:
+        raise SettingsError(f"{path} is not valid JSON: {e}")
+    if not isinstance(data, dict):
+        raise SettingsError(f"{path}: the top level must be an object")
+    known = {"printer", "process", "filament", "settings", "objects", "rotate", "bed_type", "filament_color"}
+    unknown = sorted(set(data) - known)
+    if unknown:
+        raise SettingsError(f"{path}: unknown key(s) {', '.join(unknown)}. Known: {', '.join(sorted(known))}. "
+                            "Bambu Studio's own setting names go under \"settings\".")
+    for k in ("settings", "objects"):
+        if k in data and not isinstance(data[k], dict):
+            raise SettingsError(f"{path}: \"{k}\" must be an object")
+    rot = data.get("rotate")
+    if rot is not None and not (isinstance(rot, list) and len(rot) == 3 and all(isinstance(v, (int, float)) for v in rot)):
+        raise SettingsError(f"{path}: \"rotate\" must be three angles in degrees [x, y, z]")
+    return data
+
+
+def _text(v):
+    """A setting value the way Bambu Studio stores it: strings, booleans as 0/1, numbers without trailing zeros."""
+    if isinstance(v, bool):
+        return "1" if v else "0"
+    if isinstance(v, float):
+        s = f"{v:.6f}".rstrip("0").rstrip(".")
+        return s or "0"
+    return str(v)
+
+
+def _nozzle_suffix(printer):
+    m = re.search(r"(\d\.\d) nozzle", printer)
+    return m.group(1) if m else "0.4"
+
+
+def _printer_model(machine, printer):
+    return (machine or {}).get("printer_model") or re.sub(r" \d\.\d nozzle$", "", printer)
+
+
+def _short_model(model):
+    """'Bambu Lab P2S' -> 'P2S', the name used in process and filament presets (@BBL P2S)."""
+    return model.replace("Bambu Lab ", "")
+
+
+def pick_process(profiles, printer, machine, layer):
+    """The Standard process preset of the printer, for the layer height if there is one."""
+    short = _short_model(_printer_model(machine, printer))
+    nz = _nozzle_suffix(printer)
+    suffix = f" {nz} nozzle" if nz != "0.4" else ""
+    layers = [layer] if layer else []
+    layers.append(0.2 if nz == "0.4" else None)
+    for lh in layers:
+        if lh is None:
+            continue
+        for quality in ("Standard", "Balanced Quality", "High Quality"):
+            n = f"{lh:.2f}mm {quality} @BBL {short}{suffix}"
+            if profiles.has("process", n):
+                return n
+    cands = [n for n in profiles.names("process") if f"@BBL {short}{suffix}" in n and "Standard" in n]
+    return cands[0] if cands else None
+
+
+def pick_filament(profiles, query, printer, machine):
+    """Resolves a filament name or short name ("PETG HF", "Bambu PLA Basic") to a system preset for the printer."""
+    short = _short_model(_printer_model(machine, printer))
+    nz = _nozzle_suffix(printer)
+    if profiles.has("filament", query):
+        return query
+    base = query if query.lower().startswith(("bambu ", "generic ")) else f"Bambu {query}"
+    for cand in (f"{base} @BBL {short} {nz} nozzle", f"{base} @BBL {short}", f"{base} @BBL {short} 0.4 nozzle"):
+        if profiles.has("filament", cand):
+            return cand
+    low = query.lower()
+    hits = [n for n in profiles.names("filament") if f"@bbl {short}".lower() in n.lower() and low in n.lower()]
+    hits.sort(key=len)
+    return hits[0] if hits else None
+
+
+# --- project_settings.config ---------------------------------------------------------------------------------------
+
+def _vec(v, like):
+    """A scalar for a setting that Bambu Studio stores per filament or extruder is wrapped into a one-element list."""
+    if isinstance(like, list) and not isinstance(v, list):
+        return [_text(v)]
+    if isinstance(v, list):
+        return [_text(x) for x in v]
+    return _text(v)
+
+
+def build_project_settings(cfg, profiles=None):
+    """Returns (project_settings dict, warnings). The printer, process and filament presets are resolved from the
+    installed Bambu Studio when there is one."""
+    profiles = profiles or Profiles()
+    warnings = []
+    conf = _studio_conf()
+    if not profiles.available:
+        why = ("Bambu Studio was found but not its printer presets (start it once, it copies them to its data folder)"
+               if find_install() else "Bambu Studio was not found (set SOMA_BAMBU_STUDIO to its program)")
+        warnings.append(f"{why}; the file carries only the settings given, Bambu Studio fills in its defaults when it opens it")
+    printer = cfg.get("printer") or conf.get("machine") or DEFAULT_PRINTER
+    machine = profiles.load("machine", printer) if profiles.available else None
+    if profiles.available and machine is None:
+        warnings.append(f"printer preset {printer!r} not found in Bambu Studio's profiles, using only the settings given")
+    layer = (cfg.get("settings") or {}).get("layer_height")
+    process_name = cfg.get("process") or (conf.get("process") if not layer and conf.get("machine") == printer else None)
+    if profiles.available and not process_name:
+        process_name = pick_process(profiles, printer, machine, layer)
+    process = profiles.load("process", process_name) if process_name and profiles.available else None
+    if process_name and profiles.available and process is None:
+        warnings.append(f"process preset {process_name!r} not found, using only the settings given")
+    fil_q = cfg.get("filament") or DEFAULT_FILAMENT
+    filament_name = None
+    if fil_q and profiles.available:
+        filament_name = pick_filament(profiles, fil_q, printer, machine)
+        if not filament_name:
+            warnings.append(f"filament preset {fil_q!r} not found for {printer!r}, using only the filament type")
+    filament = profiles.load("filament", filament_name) if filament_name else None
+
+    # Bambu Studio's own complete config (all ~600 settings) when it is installed: it refuses a project file that lacks
+    # settings its presets rely on. Otherwise the presets alone.
+    out = (profiles.studio_defaults(machine, process, filament) or {}) if machine else {}
+    if machine and not out:
+        warnings.append("could not run Bambu Studio to complete the settings, the file has only the preset values")
+    origin = {}  # setting -> "printer" | "process" | "filament", for different_settings_to_system
+    for kind, data in (("printer", machine), ("process", process), ("filament", filament)):
+        for k, v in (data or {}).items():
+            if k not in _META:
+                out.setdefault(k, v)
+                origin[k] = kind
+    out["from"] = "project"
+    out["inherits"] = ""
+    out["printer_settings_id"] = printer
+    out["print_settings_id"] = process_name or ""
+    out["filament_settings_id"] = [filament_name or fil_q or ""]
+    if machine:
+        out["printer_model"] = _printer_model(machine, printer)
+        for k in ("nozzle_diameter", "printer_variant"):
+            if k in machine:
+                out[k] = machine[k]
+    if fil_q and not filament:
+        out["filament_type"] = [str(fil_q).split()[-1].upper() if " " in str(fil_q) else str(fil_q).upper()]
+    if cfg.get("filament_color"):
+        out["filament_colour"] = [cfg["filament_color"]]
+    # Bambu Studio's default is the Cool Plate, which it refuses for PETG, ABS, ASA and others. The textured PEI plate
+    # works for everything Bambu sells a filament for.
+    out["curr_bed_type"] = cfg.get("bed_type") or DEFAULT_BED
+    bad = check_value("curr_bed_type", out["curr_bed_type"])
+    if bad:
+        warnings.append(f"bed_type: {bad}")
+
+    changed = {"printer": [], "process": [], "filament": []}
+    known = set(out)
+    for k, v in (cfg.get("settings") or {}).items():
+        if profiles.available and known and k not in known:
+            warnings.append(f"setting {k!r} is not in the {printer!r} profiles, Bambu Studio may ignore it")
+        bad = check_value(k, v)
+        if bad:
+            warnings.append(bad)
+        elif k not in known and k not in reference() and not profiles.available:
+            warnings.append(f"setting {k!r} is not a known Bambu Studio setting (soma bambu-settings {k})")
+        out[k] = _vec(v, out.get(k))
+        changed[origin.get(k, "process")].append(k)
+    diff = [";".join(changed["process"]), ";".join(changed["filament"]), ";".join(changed["printer"])]
+    out["different_settings_to_system"] = diff
+    return out, warnings
+
+
+# --- the 3MF -------------------------------------------------------------------------------------------------------
+
+def _rotation(deg):
+    ax, ay, az = (np.radians(a) for a in deg)
+    cx, sx, cy, sy, cz, sz = np.cos(ax), np.sin(ax), np.cos(ay), np.sin(ay), np.cos(az), np.sin(az)
+    rx = np.array([[1, 0, 0], [0, cx, -sx], [0, sx, cx]])
+    ry = np.array([[cy, 0, sy], [0, 1, 0], [-sy, 0, cy]])
+    rz = np.array([[cz, -sz, 0], [sz, cz, 0], [0, 0, 1]])
+    return rz @ ry @ rx
+
+
+def _merge(bodies):
+    pos, tri, off = [], [], 0
+    for b in bodies:
+        pos.append(b["positions"])
+        tri.append(b["triangles"] + off)
+        off += len(b["positions"])
+    return np.concatenate(pos), np.concatenate(tri)
+
+
+def _num(v):
+    s = f"{v:.6f}".rstrip("0").rstrip(".")
+    return "0" if s in ("-0", "") else s
+
+
+def bed_center(project):
+    """Center of the printable area (x, y) in mm, or (128, 128) without one."""
+    try:
+        pts = [tuple(float(c) for c in p.split("x")) for p in project["printable_area"]]
+        xs, ys = [p[0] for p in pts], [p[1] for p in pts]
+        return (min(xs) + max(xs)) / 2, (min(ys) + max(ys)) / 2
+    except Exception:
+        return 128.0, 128.0
+
+
+def _place(items, cfg, project, warnings):
+    """Rotates each part as asked, stands it on the bed and arranges the parts on one plate in rows. Returns
+    [(name, positions, triangles, (x, y))] with positions centered on x/y 0 and z from 0, (x, y) the item's place."""
+    prepared = []
+    for name, bodies in items:
+        pos, tri = _merge(bodies)
+        if cfg.get("rotate"):
+            pos = pos @ _rotation(cfg["rotate"]).T
+        lo, hi = pos.min(axis=0), pos.max(axis=0)
+        pos = pos - np.array([(lo[0] + hi[0]) / 2, (lo[1] + hi[1]) / 2, lo[2]])
+        prepared.append((name, pos, tri, hi - lo))
+    try:
+        area = [tuple(float(c) for c in p.split("x")) for p in project["printable_area"]]
+        x0, x1 = min(p[0] for p in area), max(p[0] for p in area)
+        y0, y1 = min(p[1] for p in area), max(p[1] for p in area)
+        bz = float(project.get("printable_height", 0) or 0)
+    except Exception:
+        x0, x1, y0, y1, bz = 0.0, 256.0, 0.0, 256.0, 0.0
+    for name, _, _, size in prepared:
+        if size[0] > x1 - x0 or size[1] > y1 - y0 or (bz and size[2] > bz):
+            warnings.append(f"{name!r} ({size[0]:.1f} x {size[1]:.1f} x {size[2]:.1f} mm) does not fit the build volume "
+                            f"({x1 - x0:.0f} x {y1 - y0:.0f}{f' x {bz:.0f}' if bz else ''} mm)")
+    if len(prepared) == 1:
+        return [(prepared[0][0], prepared[0][1], prepared[0][2], ((x0 + x1) / 2, (y0 + y1) / 2))]
+    # Rows from the bed's front edge, tallest parts first, PLATE_GAP between parts
+    order = sorted(range(len(prepared)), key=lambda i: -prepared[i][3][1])
+    spots, x, y, row_h = {}, x0 + EDGE_MARGIN, y0 + EDGE_MARGIN, 0.0
+    overflow = False
+    for i in order:
+        w, d = prepared[i][3][0], prepared[i][3][1]
+        if x + w > x1 - EDGE_MARGIN + 1e-6 and x > x0 + EDGE_MARGIN:
+            x, y, row_h = x0 + EDGE_MARGIN, y + row_h + PLATE_GAP, 0.0
+        if y + d > y1 - EDGE_MARGIN + 1e-6:
+            overflow = True
+        spots[i] = (x + w / 2, y + d / 2)
+        x += w + PLATE_GAP
+        row_h = max(row_h, d)
+    if overflow:
+        warnings.append(f"the {len(prepared)} parts do not all fit on one plate, some are placed beyond its edge. "
+                        "Export the parts one by one, or arrange them in Bambu Studio")
+    return [(n, p, t, spots[i]) for i, (n, p, t, _) in enumerate(prepared)]
+
+
+def write_bambu_3mf(path, items, cfg=None, profiles=None, title=None):
+    """Writes a Bambu Studio project: items is a list of (name, bodies), each part standing on the bed (rotated as
+    asked), all on one plate, with the project settings and the per-object settings from cfg (see the module
+    docstring). Returns warnings."""
+    cfg = cfg or {}
+    project, warnings = build_project_settings(cfg, profiles)
+    placed = _place(items, cfg, project, warnings)
+    objects = cfg.get("objects") or {}
+    title = title or (placed[0][0] if len(placed) == 1 else "SOMA plate")
+    uid = lambda n: f"{n:08x}-{uuid.uuid4().hex[8:12]}-4{uuid.uuid4().hex[13:16]}-9{uuid.uuid4().hex[17:20]}-{uuid.uuid4().hex[20:32]}"
+    ns = (f'{_NS} xmlns:p="http://schemas.microsoft.com/3dmanufacturing/production/2015/06" '
+          'xmlns:BambuStudio="http://schemas.bambulab.com/package/2021" unit="millimeter" xml:lang="en-US" requiredextensions="p"')
+    files, res, build, meta, inst = {}, [], [], [], []
+    for n, (name, pos, tri, (px, py)) in enumerate(placed, start=1):
+        # Object ids are unique across all files of the package: the mesh is 2n-1, the object that places it 2n
+        mid, oid, uidn = 2 * n - 1, 2 * n, n * 10
+        verts = "".join(f'<vertex x="{_num(x)}" y="{_num(y)}" z="{_num(z)}"/>' for x, y, z in pos.tolist())
+        tris = "".join(f'<triangle v1="{a}" v2="{b}" v3="{c}"/>' for a, b, c in tri.tolist())
+        files[f"3D/Objects/object_{n}.model"] = (
+            f'<?xml version="1.0" encoding="UTF-8"?>\n<model {ns}>\n'
+            ' <metadata name="BambuStudio:3mfVersion">1</metadata>\n <resources>\n'
+            f'  <object id="{mid}" p:UUID="{uid(uidn)}" type="model">\n   <mesh>\n    <vertices>{verts}</vertices>\n'
+            f'    <triangles>{tris}</triangles>\n   </mesh>\n  </object>\n </resources>\n <build/>\n</model>\n')
+        res.append(f'  <object id="{oid}" p:UUID="{uid(uidn + 1)}" type="model">\n   <components>\n'
+                   f'    <component p:path="/3D/Objects/object_{n}.model" objectid="{mid}" p:UUID="{uid(uidn + 2)}" '
+                   'transform="1 0 0 0 1 0 0 0 1 0 0 0"/>\n   </components>\n  </object>\n')
+        build.append(f'  <item objectid="{oid}" p:UUID="{uid(uidn + 3)}" '
+                     f'transform="1 0 0 0 1 0 0 0 1 {_num(px)} {_num(py)} 0" printable="1"/>\n')
+        obj_cfg = objects.get(name) or objects.get(name.replace(" ", "_")) or {}
+        for k, v in obj_cfg.items():
+            bad = check_value(k, v)
+            if bad:
+                warnings.append(f"{name}: {bad}")
+            elif k not in reference() and k not in project:
+                warnings.append(f"{name}: setting {k!r} is not a known Bambu Studio setting (soma bambu-settings {k})")
+        extra = "".join(f'\n  <metadata key="{k}" value={quoteattr(_text(v))}/>' for k, v in obj_cfg.items())
+        meta.append(f' <object id="{oid}">\n  <metadata key="name" value={quoteattr(name)}/>\n'
+                    f'  <metadata key="extruder" value="1"/>{extra}\n  <metadata face_count="{len(tri)}"/>\n'
+                    f'  <part id="{n}" subtype="normal_part">\n   <metadata key="name" value={quoteattr(name)}/>\n'
+                    '   <metadata key="matrix" value="1 0 0 0 0 1 0 0 0 0 1 0 0 0 0 1"/>\n'
+                    '   <metadata key="source_object_id" value="0"/>\n   <metadata key="source_volume_id" value="0"/>\n'
+                    f'   <mesh_stat face_count="{len(tri)}" edges_fixed="0" degenerate_facets="0" facets_removed="0" '
+                    'facets_reversed="0" backwards_edges="0"/>\n  </part>\n </object>\n')
+        inst.append(f'  <model_instance>\n   <metadata key="object_id" value="{oid}"/>\n'
+                    f'   <metadata key="instance_id" value="0"/>\n   <metadata key="identify_id" value="{n}"/>\n'
+                    '  </model_instance>\n')
+    unknown = [k for k in objects if k not in {p[0] for p in placed} | {p[0].replace(" ", "_") for p in placed}]
+    if unknown and len(placed) > 1:
+        warnings.append(f"\"objects\" in the settings names no part on this plate: {', '.join(unknown)}")
+    files["3D/3dmodel.model"] = (
+        f'<?xml version="1.0" encoding="UTF-8"?>\n<model {ns}>\n'
+        # Bambu Studio only reads project_settings.config from files whose Application starts with
+        # "BambuStudio-"; the real producer is named separately
+        f' <metadata name="Application">BambuStudio-{STUDIO_VERSION}</metadata>\n'
+        ' <metadata name="Generator">SOMA</metadata>\n'
+        ' <metadata name="BambuStudio:3mfVersion">1</metadata>\n'
+        f' <metadata name="Title">{_xml(title)}</metadata>\n <resources>\n{"".join(res)} </resources>\n'
+        f' <build p:UUID="{uid(4)}">\n{"".join(build)} </build>\n</model>\n')
+    files["Metadata/model_settings.config"] = (
+        '<?xml version="1.0" encoding="UTF-8"?>\n<config>\n' + "".join(meta) + ' <plate>\n'
+        '  <metadata key="plater_id" value="1"/>\n  <metadata key="plater_name" value=""/>\n'
+        '  <metadata key="locked" value="false"/>\n' + "".join(inst) + ' </plate>\n</config>\n')
+    files["Metadata/project_settings.config"] = json.dumps(project, indent=4, ensure_ascii=False)
+    files["[Content_Types].xml"] = (
+        '<?xml version="1.0" encoding="UTF-8"?>\n<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">\n'
+        ' <Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>\n'
+        ' <Default Extension="model" ContentType="application/vnd.ms-package.3dmanufacturing-3dmodel+xml"/>\n'
+        ' <Default Extension="png" ContentType="image/png"/>\n</Types>')
+    files["_rels/.rels"] = (
+        '<?xml version="1.0" encoding="UTF-8"?>\n<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">\n'
+        ' <Relationship Target="/3D/3dmodel.model" Id="rel-1" Type="http://schemas.microsoft.com/3dmanufacturing/2013/01/3dmodel"/>\n'
+        '</Relationships>')
+    files["3D/_rels/3dmodel.model.rels"] = (
+        '<?xml version="1.0" encoding="UTF-8"?>\n<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">\n'
+        + "".join(f' <Relationship Target="/3D/Objects/object_{n}.model" Id="rel-{n}" '
+                 'Type="http://schemas.microsoft.com/3dmanufacturing/2013/01/3dmodel"/>\n' for n in range(1, len(placed) + 1))
+        + '</Relationships>')
+    with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED) as z:
+        for fname in ("[Content_Types].xml", "_rels/.rels", "3D/3dmodel.model", "3D/_rels/3dmodel.model.rels"):
+            z.writestr(fname, files.pop(fname))
+        for fname, text in files.items():
+            z.writestr(fname, text)
+    return warnings
+
+
+def _xml(s):
+    return s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")

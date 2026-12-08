@@ -176,6 +176,21 @@ def _export_one(shape, fmt, path, name="part", mesh_opts=None):
     return []
 
 
+def _export_bambu(parts, path, cfg, mesh_opts, title=None):
+    """Bambu Studio project 3MF (bambu.py) with all given parts on one plate: mm and Z up always, the detail option
+    still applies. parts: dicts with shape and name."""
+    from . import bambu, meshexport
+    items, notes = [], []
+    for p in parts:
+        lin, ang = meshexport.detail_tolerance(p["shape"], (mesh_opts or {}).get("detail", "normal"), (mesh_opts or {}).get("tol"))
+        bodies = meshexport.body_meshes(p["shape"], p["name"], lin, ang)
+        if not bodies:
+            raise RuntimeError(f"The part {p['name']!r} could not be meshed (no faces with triangles)")
+        notes += meshexport.problems(bodies)
+        items.append((p["name"], bodies))
+    return notes + bambu.write_bambu_3mf(path, items, cfg, title=title)
+
+
 def cmd_export(args):
     root = Path(args.project).resolve()
     fmt = args.format.lower()
@@ -202,6 +217,28 @@ def cmd_export(args):
         print(f"{', '.join(given)} only apply to mesh formats ({', '.join(meshexport.MESH_FORMATS)}), not to {fmt}",
               file=sys.stderr)
         return 2
+    bambu_cfg = None
+    if args.bambu:
+        if fmt != "3mf":
+            print("--bambu only works with --format 3mf", file=sys.stderr)
+            return 2
+        from . import bambu
+        sf = Path(args.print_settings) if args.print_settings else root / bambu.SETTINGS_FILE
+        if not sf.is_absolute():
+            sf = root / sf
+        try:
+            bambu_cfg = bambu.read_settings(sf) if sf.exists() or args.print_settings else {}
+        except bambu.SettingsError as e:
+            print(e, file=sys.stderr)
+            return 2
+        if not sf.exists():
+            print(f"note: no {bambu.SETTINGS_FILE} in the project, using Bambu Studio's defaults for the printer")
+    elif args.print_settings or args.plate:
+        print("--print-settings and --plate need --bambu", file=sys.stderr)
+        return 2
+    if args.plate and args.assembly:
+        print("--plate cannot be combined with --assembly", file=sys.stderr)
+        return 2
     from . import build
     try:
         parts = build.run_model(root)
@@ -224,10 +261,26 @@ def cmd_export(args):
             return 1
     out_dir = root / (args.out or "exports")
     out_dir.mkdir(parents=True, exist_ok=True)
+    if args.plate:
+        name = build.read_project_json(root).get("name") or root.name
+        from . import registry
+        path = out_dir / f"{registry.ascii_name(name)}.3mf"
+        try:
+            notes = _export_bambu(chosen, path, bambu_cfg, mesh_opts, title=name)
+        except Exception as e:
+            print(f"Export of the plate failed: {type(e).__name__}: {e}", file=sys.stderr)
+            return 1
+        print(f"exported: {path.relative_to(root).as_posix() if path.is_relative_to(root) else path.as_posix()}")
+        for n in notes:
+            print(f"warning: {n}")
+        return 0
     for p in chosen:
         path = out_dir / f"{p['step_name']}.{fmt}"
         try:
-            notes = _export_one(p["shape"], fmt, path, p["name"], mesh_opts)
+            if bambu_cfg is not None:
+                notes = _export_bambu([p], path, bambu_cfg, mesh_opts)
+            else:
+                notes = _export_one(p["shape"], fmt, path, p["name"], mesh_opts)
             # Im Projekt relativ (so liest es der Agent), ein Ziel ausserhalb (Speicherdialog der App) absolut
             print(f"exported: {path.relative_to(root).as_posix() if path.is_relative_to(root) else path.as_posix()}")
             for n in notes:
@@ -410,6 +463,46 @@ def cmd_component(args):
         return fail(str(e))
     except OSError as e:
         return fail(f"{type(e).__name__}: {e}")
+
+
+def cmd_bambu_settings(args):
+    """Looks up Bambu Studio settings (names, meaning, allowed values, defaults) for print-settings.json."""
+    from . import bambu
+    if args.where:
+        w = bambu.where()
+        if args.json:
+            print(json.dumps(w, indent=1))
+        elif not w["installed"]:
+            print("Bambu Studio: not found (SOMA_BAMBU_STUDIO can point to its program)")
+        else:
+            print(f"Bambu Studio: installed ({w['program']})")
+            for k in ("printer", "process", "filament"):
+                print(f"selected {k}: {w[k] or 'unknown'}")
+        return 0
+    if not args.query:
+        print("Give words to search for, or --where", file=sys.stderr)
+        return 2
+    ref = bambu.reference()
+    if not ref:
+        print("The Bambu Studio settings list is missing from this installation", file=sys.stderr)
+        return 1
+    terms = [t.lower() for t in args.query]
+    hits = [k for k, d in ref.items()
+            if all(t in k.lower() or t in d.get("label", "").lower() or t in d.get("tooltip", "").lower()
+                   or t in d.get("category", "").lower() for t in terms)]
+    if not hits:
+        print(f"No setting matches {' '.join(args.query)!r}")
+        return 1
+    exact = [k for k in hits if k in terms]
+    shown = exact or hits[: args.limit]
+    if args.json:
+        print(json.dumps({k: ref[k] for k in shown}, indent=1, ensure_ascii=False))
+        return 0
+    for k in shown:
+        print(bambu.describe(k))
+    if len(hits) > len(shown):
+        print(f"... {len(hits) - len(shown)} more, narrow the search or raise --limit")
+    return 0
 
 
 def cmd_fcstd(args):
@@ -786,6 +879,12 @@ def main(argv=None):
                    help="mesh formats: mesh density (default: normal)")
     e.add_argument("--tolerance", type=float,
                    help="mesh formats: maximum deviation of the mesh from the surface in mm, overrides --detail")
+    e.add_argument("--bambu", action="store_true",
+                   help="3mf: a Bambu Studio project with the print settings from print-settings.json (see the skill "
+                        "for 3D printing), ready to slice")
+    e.add_argument("--plate", action="store_true",
+                   help="with --bambu: all chosen parts on one plate in one file (default: one file per part)")
+    e.add_argument("--print-settings", help="with --bambu: settings file (default: print-settings.json in the project)")
     e.add_argument("--project", default=".")
     e.set_defaults(func=cmd_export)
 
@@ -797,6 +896,15 @@ def main(argv=None):
     q.add_argument("--project", default=".")
     q.add_argument("--json", action="store_true")
     q.set_defaults(func=cmd_cadquery)
+
+    bs = sub.add_parser("bambu-settings", help="look up Bambu Studio settings for print-settings.json: names, meaning, "
+                                               "allowed values, defaults (search by words, or a setting name)")
+    bs.add_argument("query", nargs="*", help="words to search in names, labels and descriptions, or an exact setting name")
+    bs.add_argument("--where", action="store_true",
+                    help="is Bambu Studio installed, and which printer, process and filament has the user selected")
+    bs.add_argument("--limit", type=int, default=15, help="most results to show (default 15)")
+    bs.add_argument("--json", action="store_true")
+    bs.set_defaults(func=cmd_bambu_settings)
 
     f = sub.add_parser("fcstd", help="FreeCAD file (.FCStd): list its visible parts (info) or convert it to STEP (convert), "
                                      "without FreeCAD")
