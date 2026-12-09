@@ -496,7 +496,7 @@ export class ProjectController {
   async exportModel(format: string, part: string | null, mesh?: unknown, assembly = false): Promise<ExportResult> {
     const s = this.need();
     // "bambu3mf": a Bambu Studio project with the settings from print-settings.json (`soma export --bambu`). All parts
-    // go onto one plate in one file, so it is saved like a single part.
+    // go into one file (on one plate, or on as many as they need), so it is saved like a single part.
     const bambu = format === 'bambu3mf';
     if (bambu) format = '3mf';
     if (!/^[a-z0-9]{2,5}$/.test(format)) return { ok: false, files: [], error: `Unknown format: ${format}` };

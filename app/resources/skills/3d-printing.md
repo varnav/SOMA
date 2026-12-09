@@ -108,8 +108,8 @@ printer), plan the print settings together with the model, as part of the task:
 1. While designing, note what the part needs: strength (walls, infill), look (layer height, seam), overhangs (support,
    orientation), material (filament), bed adhesion (brim).
 2. When the model is final, write `print-settings.json` with those choices and export with
-   `soma export --all --format 3mf --bambu --plate`: **one 3MF file with everything on one plate**, not one file per
-   part, so the user opens one file and prints. Use the printer from `--where` (not its selected filament:
+   `soma export --all --format 3mf --bambu --plate`: **one 3MF file with everything on one plate** (on several plates
+   when the parts do not fit one), not one file per part, so the user opens one file and prints. Use the printer from `--where` (not its selected filament:
    that is only what the user printed last) unless the user said otherwise. The filament is Bambu PLA Basic, the
    default when `filament` is left out. Take another one only when the part needs it: PETG or ASA for heat,
    outdoor use or toughness, TPU for flexible parts, or what the user asks for.
@@ -120,7 +120,7 @@ If Bambu Studio is not installed and the user has not named a printer, skip this
 
 Write the print settings you recommend into `print-settings.json` in the project, then run
 `soma export --all --format 3mf --bambu --plate`. The 3MF opens in Bambu Studio with those settings applied, all
-parts on one plate, so the user does not click through them. Put the same values in `NOTES.md`.
+parts on one plate (or as many plates as they need), so the user does not click through them. Put the same values in `NOTES.md`.
 
 A good start for a functional part in PLA (the 0.20mm Standard preset, 15 % infill, plus three walls and gyroid);
 change only what the part needs:
@@ -152,10 +152,12 @@ every direction; grid (the Standard preset's) prints faster.
   that are out of range or not one of the choices.
 - `objects` overrides settings for one part (key = part name); `rotate` turns the part before it goes on the bed.
 - Needs Bambu Studio installed (found automatically; its presets fill in every other setting). Check the warnings
-  the command prints. `soma export --all --format 3mf --bambu --plate` puts every part on one plate in one file
-  (warns when they do not fit). Always try this first. Only when it warns that the parts do not fit on one plate, or
-  the user wants separate prints, export the parts one by one (`--plate` left out, or `soma export "Lid" ...`), and
-  say so in the answer. Per-part settings go under `objects` in `print-settings.json`, the one file takes them along.
+  the command prints. `soma export --all --format 3mf --bambu --plate` puts every part on one plate in one file.
+  When they do not fit one plate, it fills as many plates as they need, in the same file, and says so: tell the user
+  how many plates it is (Bambu Studio's "Slice all" slices every plate). A part larger than the bed gets a plate of its
+  own with a warning: Bambu Studio will not slice that plate. Make it fit (a diagonal or upright orientation in the
+  model, `rotate` turns every part) or tell the user it needs splitting. Export the parts one by one (`--plate` left out,
+  or `soma export "Lid" ...`) only when the user wants separate files. Per-part settings go under `objects` in `print-settings.json`, the one file takes them along.
 
 ### Choosing the settings
 
