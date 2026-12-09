@@ -130,6 +130,31 @@ def _units_note(project):
     return None
 
 
+# The user's own instructions for the agent (Settings > General), a text file next to the app's settings. They are the
+# user's, not the model's: they never travel with a model, and SOMA is not changed by them.
+INSTRUCTIONS_HEAD = ("Personal instructions of the user (SOMA Settings > General). They apply to every model on this "
+                     "computer and come on top of AGENTS.md. Follow them, unless the user asks otherwise in the chat:")
+INSTRUCTIONS_MAX = 20000  # the app allows far less, this only guards against a file edited by hand
+
+
+def _user_instructions():
+    """The text of the user's personal instructions, None when there are none or outside the app."""
+    f = os.environ.get("SOMA_INSTRUCTIONS")
+    if not f:
+        return None
+    try:
+        text = Path(f).read_text(encoding="utf-8-sig")[:INSTRUCTIONS_MAX].strip()
+    except (OSError, ValueError):
+        return None
+    return text or None
+
+
+def cmd_instructions(args):
+    text = _user_instructions()
+    print(f"{INSTRUCTIONS_HEAD}\n\n{text}" if text else "No personal instructions set.")
+    return 0
+
+
 def cmd_build(args):
     from . import build
     res = build.run_build(args.project, reuse=not args.force)
@@ -140,6 +165,10 @@ def cmd_build(args):
     units = None if args.json else _units_note(args.project)
     if units:
         print(units)
+    # Every build, so the agent sees them again in a long conversation (the text is short)
+    mine = None if args.json else _user_instructions()
+    if mine:
+        print(f"\n{INSTRUCTIONS_HEAD}\n{mine}")
     # Das Aufraeumen von OCP und vtk beim normalen Beenden kostet fast eine Sekunde und bringt nichts:
     # alle Dateien sind geschrieben und geschlossen, also Puffer leeren und sofort beenden
     sys.stdout.flush()
@@ -866,6 +895,9 @@ def main(argv=None):
     b.add_argument("--force", action="store_true",
                    help="build even if another build of this model just finished and no file changed since it started")
     b.set_defaults(func=cmd_build)
+
+    i = sub.add_parser("instructions", help="print the user's personal instructions for the agent (Settings > General)")
+    i.set_defaults(func=cmd_instructions)
 
     e = sub.add_parser("export", help="export single parts, or the whole model as one STEP file")
     g = e.add_mutually_exclusive_group(required=True)
