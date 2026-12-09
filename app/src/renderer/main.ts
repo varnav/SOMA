@@ -1390,7 +1390,7 @@ async function onProject(p: ProjectInfo): Promise<void> {
   if (codeOpen) void code.open(p.entry); // die Code-Spalte bleibt offen, dann nicht leer
   // Ordner-Modus: Der Ordner ist das Modell (kein Speichern als .soma), den Verlauf gibt es nur zum Ansehen
   versions.setReadOnly(p.folder);
-  $('btn-save').hidden = $('btn-saveas').hidden = p.folder;
+  $('btn-save').hidden = $('btn-saveas').hidden = $('btn-clone').hidden = p.folder;
   resetViewLists();
   applyDisplayDefaults();
   selection = null;
@@ -1655,7 +1655,11 @@ async function renderRecent(): Promise<void> {
   $('recent-list').replaceChildren(...others.map((p) => menuItem(p.name, { icon: 'cube', sub: fmtWhen(p.modified, true), onClick: () => void openProject(p.id) })));
 }
 
-$('btn-doc').addEventListener('click', () => { void renderRecent().then(() => menus.toggle($('menu-doc'), $('btn-doc'))); });
+$('btn-doc').addEventListener('click', () => {
+  // The menu says what Clone copies: the version in the preview or the model as it is now
+  $('btn-clone-label').textContent = versions.previewed ? 'Clone this version …' : 'Clone …';
+  void renderRecent().then(() => menus.toggle($('menu-doc'), $('btn-doc')));
+});
 $('btn-new').addEventListener('click', () => void doNew());
 $('btn-new-cq').addEventListener('click', () => { menus.close(); void doNewFromCadQuery(); });
 $('btn-open').addEventListener('click', () => void doOpen());
@@ -1667,8 +1671,8 @@ $('btn-reveal').addEventListener('click', () => void api.project.reveal(true));
 $('btn-reveal-menu').addEventListener('click', () => void api.project.reveal());
 $('btn-reveal-work').addEventListener('click', () => void api.project.reveal(true));
 $('btn-workdir').addEventListener('click', () => { if (project) void api.project.reveal(true); });
-// Clone: the version shown in the timeline, otherwise the model as it is now
-$('btn-clone').addEventListener('click', () => void doClone(versions.previewed?.hash));
+// Clone (model menu): the version shown in the timeline, otherwise the model as it is now
+$('btn-clone').addEventListener('click', () => { menus.close(); void doClone(versions.previewed?.hash); });
 
 /** A new model from this one (without `hash` as it is now, saved first; with `hash` that version), with its own history. */
 async function doClone(hash?: string): Promise<void> {

@@ -96,11 +96,13 @@ with zipfile.ZipFile(sys.argv[1], "w") as z:
   fs.writeFileSync(copyFile, 'an older file of that name');
   // The file there was saved "elsewhere" in 3): Replace. Then the name of the copy (typed without .soma: one more question)
   await app.answers([0, path.join(tmp, 'Bracket v2'), 0]);
+  // Clone sits in the model menu next to Open and Open folder, not in the top bar
+  check('Clone is an entry of the model menu', await ev(() => document.getElementById('btn-clone')?.closest('#menu-doc') !== null));
   await ev(() => document.getElementById('btn-clone').click());
   // The name shows when the copy opens, its file is written right after
   await waitFor('the copy in the window, saved', () => window.__t.project()?.name === 'Bracket v2' && /Bracket v2\.soma$/.test(window.__t.saveState()?.zipPath ?? ''), 60000);
   const cur = await ev(() => window.__t.project());
-  check('Clone button: the copy opens as a new model, named as the user typed', cur.id !== proj.id
+  check('Clone (model menu): the copy opens as a new model, named as the user typed', cur.id !== proj.id
     && (await ev(() => document.getElementById('doc-name').textContent)) === 'Bracket v2', cur.id);
   const inZip = spawnSync(PY, ['-c', 'import sys, zipfile, json; print(json.loads(zipfile.ZipFile(sys.argv[1]).read(".soma/project.json"))["id"])', copyFile], { encoding: 'utf8' });
   check('Clone: "Bracket v2.soma" holds the copy with the new id', inZip.stdout.trim() === cur?.id, inZip.stdout + inZip.stderr);

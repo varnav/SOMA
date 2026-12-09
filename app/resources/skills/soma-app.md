@@ -26,10 +26,10 @@ builds it and shows it in 3D. You check the result, point at things, and ask for
 
 ![The main window](../help/window.png)
 
-1. **Model menu**: new model, new from CadQuery script, open, recent models, save as. Next to it: whether the model is saved.
+1. **Model menu**: new model, new from CadQuery script, open, clone, recent models, save as. Next to it: whether the model is saved. **Clone …** saves the model, asks for the name of the copy (`<name> copy.soma` next to the original is suggested), then opens the copy as a new model. The copy's history starts fresh with one first version; the original keeps its own. While an older version is shown in the timeline, the entry reads **Clone this version …** and clones that version instead (see Saving and history). A model opened as a folder has no Clone: copy the folder in the file manager.
 2. **Build status**: "Built" when the model is up to date, "Build failed" if the code has an error. Click for details. With "Auto on" the model is rebuilt whenever the code changes.
 3. **Columns**: show or hide the sidebar, the code and the agent (Ctrl 1, Ctrl 2, Ctrl 3).
-4. **Import**: add files such as STEP or FreeCAD models, images or sketches to `inputs/`, where the agent can use them. Dragging files or folders into the window does the same. A `.soma` file can become a component instead (see Components). The folder icon left of it opens the working folder (`model.py`, `inputs/`, `exports/`) in the file manager. The copy icon next to the folder clones the model: it saves the model, asks for the name of the copy (`<name> copy.soma` next to the original is suggested), then opens the copy as a new model. The copy's history starts fresh with one first version; the original keeps its own. While an older version is shown in the timeline, it clones that version instead (see Saving and history). A model opened as a folder is copied in the file manager instead.
+4. **Import**: add files such as STEP or FreeCAD models, images or sketches to `inputs/`, where the agent can use them. Dragging files or folders into the window does the same. A `.soma` file can become a component instead (see Components). The folder icon left of it opens the working folder (`model.py`, `inputs/`, `exports/`) in the file manager.
 5. **Export**: write parts as STL, STEP and other formats.
 6. **Save**: saves the model as a .soma file and adds a version to the history (Ctrl S).
 7. **Sidebar**: parameters, files, analysis, animation, skills, help and settings.
@@ -329,8 +329,8 @@ Lines mark sharp edges and open borders. Section and Explode work, Measure does 
 3. **Restore**: makes the version you are looking at the current one. It is added as a new version, nothing is lost.
 
 **Clone** next to Restore starts a new model from the version you are looking at: SOMA asks for its name, then opens
-it with a history of its own. The model you cloned from stays as it is. The copy icon in the top bar does the same while
-a version is shown, otherwise it clones the model as it is now.
+it with a history of its own. The model you cloned from stays as it is. **Clone this version …**
+in the model menu does the same while a version is shown, otherwise **Clone …** there clones the model as it is now.
 
 The first look at an older version of a large model can take a few minutes: SOMA reads the STEP file of that version.
 The viewer shows that it is loading, **Cancel** or Esc stops it. Versions the agent built and committed in this session
