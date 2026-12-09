@@ -55,6 +55,8 @@ export type OpenTab = { kind: 'ai' } | { kind: 'terminal' } | { kind: 'agent'; a
 /** `tabs`: 1 to MAX_OPEN_TABS, in their order. `front`: the tab in front (the settings page always writes 0, the first). */
 export interface OpenPrefs { tabs: OpenTab[]; front: number }
 export const MAX_OPEN_TABS = 3;
+/** Longest personal instruction text (characters): it comes with every build and every SOMA AI conversation. */
+export const INSTRUCTIONS_MAX = 4000;
 export const OPEN_LIMITS = { command: 500, title: 40 };
 export interface AppSettings { viewer: ViewerPrefs; start: StartPrefs; build: BuildPrefs; open: OpenPrefs; ai: AiPrefs; external: ExternalPrefs }
 /** Änderung aus dem Renderer: nur die Werte, die sich ändern sollen. */

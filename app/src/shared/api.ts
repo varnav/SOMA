@@ -178,6 +178,10 @@ export function createSomaApi(t: Transport, env: ApiEnv): SomaApi {
       get: () => t.invoke('settings:get'),
       set: (patch) => t.invoke('settings:set', patch),
     },
+    instructions: {
+      get: () => t.invoke('instructions:get'),
+      set: (text) => t.invoke('instructions:set', text),
+    },
     storage: {
       stats: () => t.invoke('storage:stats'),
       open: (area) => t.invoke('storage:open', area),

@@ -9,6 +9,7 @@ import { viewDxf } from './dxf';
 import { externalInfo } from './external';
 import { backupText, createEntry, entryPath, importInputs, listFiles, renameEntry, resolveInside, saveFeedbackImage, trashEntry, writeProjectText } from './files';
 import { readHelp, readHelpImage } from './help';
+import { readInstructions, writeInstructions } from './instructions';
 import { log } from './log';
 import { editBackupsDir, helpDir, libraryBackupsDir, skillDirs, skillsDir, thumbnailsDir, userSkillsDir } from './paths';
 import { platform } from './platform';
@@ -348,6 +349,15 @@ export function registerCommands(ctl: ProjectController, handle: Handle, on: On)
       if (r.ok) setExternalAllowed(r.settings.external.allow);
       return r;
     } catch (e) { return { ok: false, error: e instanceof Error ? e.message : String(e), ...readSettings() }; }
+  });
+  // The user's personal instructions for the agent: a text file of this computer. SOMA AI has them in its system prompt,
+  // so a change restarts pi (the conversation goes on); agents in a terminal read the file at every `soma build`
+  handle('instructions:get', () => readInstructions());
+  handle('instructions:set', (text: unknown) => {
+    const before = readInstructions();
+    const r = writeInstructions(text);
+    if (r.ok && r.text !== before) ctl.session?.ai.restart('other personal instructions');
+    return r;
   });
   handle('storage:stats', () => storageStats());
   handle('storage:open', async (area: unknown): Promise<FileOpResult> => {

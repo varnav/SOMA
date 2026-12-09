@@ -17,6 +17,8 @@ export const projectStateDir = () => path.join(userDataDir(), 'projects');
 export const appStateFile = () => path.join(userDataDir(), 'state.json');
 /** Einstellungen des Nutzers (E81), getrennt vom Zustand der App in state.json. */
 export const settingsFile = () => path.join(userDataDir(), 'settings.json');
+/** The user's own instructions for every agent (Settings > General). Plain text, on this computer only, never in a model. */
+export const instructionsFile = () => path.join(userDataDir(), 'instructions.md');
 /** Gesicherte Arbeitsordner (wenn eine ZIP den Arbeitsstand ersetzt). */
 export const backupsDir = () => path.join(userDataDir(), 'workspace-backups');
 /** Sicherungen aus dem Editor (Fassungen, die bei einem Konflikt ersetzt wurden), je Projekt. */

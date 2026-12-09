@@ -110,6 +110,18 @@ try {
         a.out.includes('the user works in inches') && b.out.includes('now works in millimetres') && !b.out.includes('works in inches')
         && !c.out.includes('millimetres') && !c.out.includes('inches'), [a.out, b.out, c.out].join('\n---\n'));
     } finally { fs.rmSync(sd, { recursive: true, force: true }); }
+    // The user's personal instructions (Settings > General): printed with every build, only when the file has text
+    const idir = fs.mkdtempSync(path.join(os.tmpdir(), 'soma-lock-instr-'));
+    const ifile = path.join(idir, 'instructions.md');
+    try {
+      fs.writeFileSync(ifile, 'Bed temperature 5 degrees above the default.\n');
+      const withText = await build(dir2, ['--force'], { ...env, SOMA_INSTRUCTIONS: ifile }).done;
+      fs.writeFileSync(ifile, '  \n');
+      const blank = await build(dir2, ['--force'], { ...env, SOMA_INSTRUCTIONS: ifile }).done;
+      check('soma build prints the personal instructions of the user, and nothing when there are none',
+        withText.out.includes('Personal instructions of the user') && withText.out.includes('Bed temperature 5 degrees')
+        && !blank.out.includes('Personal instructions'), [withText.out, blank.out].join('\n---\n'));
+    } finally { fs.rmSync(idir, { recursive: true, force: true }); }
     clearRuns();
     const r1 = build(dir2, { ...env, SLEEP: '6' });
     await until('build running', () => ran() >= 1);

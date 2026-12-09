@@ -51,6 +51,8 @@ Run them in this terminal. They work without the app.
 | `soma drawing build`, `soma drawing info "Name"` | Technical drawings from `drawings/` as PDF, DXF and a picture to check. Details in the skill for technical drawings |
 | `soma component add <model.soma>`, `soma component list`, `soma component update` | Other SOMA models inside this one: insert (linked, or `--copy`), list with their parameters, anchors and state, update linked ones from their original (also `relink`, `remove`). Details in the skill for components |
 
+| `soma instructions` | Prints the user's personal instructions (their own rules for every model, set in the app's Settings, kept on their computer, not in this model). Run it once at the start of a conversation. `soma build` prints them again after every build. **Follow them** on top of this file, unless the user says otherwise in the chat. Prints "No personal instructions set." when there are none |
+
 If `soma build` fails, fix the error before doing anything else. Keep the model buildable at all times.
 
 ## Version history (git)

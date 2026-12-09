@@ -2,6 +2,7 @@ import { spawn, type ChildProcess } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import type { AiResult, AiStatus } from '../shared/types';
+import { instructionsPrompt } from './instructions';
 import { appRoot, userDataDir } from './paths';
 import { platform } from './platform';
 import { terminalEnv } from './terminals';
@@ -327,6 +328,9 @@ export class SomaAI {
     // The user's units (Settings > Viewer > Units, E111): a changed setting restarts pi (main.ts settings:set)
     const units = unitsPrompt(readSettings().settings.viewer.units);
     if (units) args.push('--append-system-prompt', units);
+    // The user's personal instructions (Settings > General): a change restarts pi (commands.ts instructions:set)
+    const mine = instructionsPrompt();
+    if (mine) args.push('--append-system-prompt', mine);
 
     let child: ChildProcess;
     try {

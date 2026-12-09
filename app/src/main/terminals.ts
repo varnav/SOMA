@@ -3,7 +3,7 @@ import * as pty from 'node-pty';
 import { logAgentStart } from './agents';
 import { bridgeEnv } from './bridge';
 import { envPaths } from './packages';
-import { gitCmdDir, pythonBinDirs, pythonEnv, settingsFile } from './paths';
+import { gitCmdDir, instructionsFile, pythonBinDirs, pythonEnv, settingsFile } from './paths';
 import { platform } from './platform';
 import { readSettings } from './settings';
 import type { TerminalInfo } from '../shared/types';
@@ -28,6 +28,7 @@ export function terminalEnv(projectDir: string): NodeJS.ProcessEnv {
   env[key] = [...front, env[key] ?? ''].join(path.delimiter);
   env.SOMA_UNITS = readSettings().settings.viewer.units;
   env.SOMA_SETTINGS = settingsFile();
+  env.SOMA_INSTRUCTIONS = instructionsFile(); // the user's personal instructions, `soma build` and `soma instructions` print them
   return env;
 }
 
