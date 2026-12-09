@@ -1,4 +1,4 @@
-import { BUILD_TIME_LIMITS, DECIMALS, KNOWN_AGENTS, MAX_OPEN_TABS, NAV_PRESETS, OPEN_LIMITS, navLegend, type AgentId, type NavPreset, type OpenTab, type Projection, type SettingsPatch, type SettingsResult, type SettingsState, type ViewerPrefs } from '../shared/settings';
+import { BUILD_TIME_LIMITS, DECIMALS, INSTRUCTIONS_MAX, KNOWN_AGENTS, MAX_OPEN_TABS, NAV_PRESETS, OPEN_LIMITS, navLegend, type AgentId, type NavPreset, type OpenTab, type Projection, type SettingsPatch, type SettingsResult, type SettingsState, type ViewerPrefs } from '../shared/settings';
 import type { AboutInfo, AgentInfo, ComponentInfo, ExternalInfo, SomaApi, StorageArea, StorageEntry, StorageStats } from '../shared/types';
 import { inchDigits, MM_PER_INCH, type DisplayUnits } from '../shared/units';
 import { icon } from './icons';
@@ -75,6 +75,8 @@ interface GeneralDeps {
   /** How agents outside SOMA start `soma mcp` (E113). */
   external(): Promise<ExternalInfo>;
   copy(text: string): Promise<{ ok: boolean; error?: string }>;
+  /** The user's personal instructions for every agent, a text file of this computer. */
+  instructions: SomaApi['instructions'];
 }
 
 /** A program path or argument for a command line: quoted when it has spaces or quotes. */
@@ -107,6 +109,9 @@ export class GeneralPage implements SettingsPage {
   private agents: AgentInfo[] = [];
 
   private ext: ExternalInfo | null = null;
+  /** Personal instructions: the saved text (null until loaded) and what is in the field now. */
+  private instrSaved: string | null = null;
+  private instr = '';
 
   constructor(private root: HTMLElement, private deps: GeneralDeps) {}
 
@@ -114,7 +119,39 @@ export class GeneralPage implements SettingsPage {
     this.draft = null;
     this.render();
     void this.deps.agents().then((a) => { this.agents = a; if (!this.root.hidden) this.render(); }).catch(() => {});
+    void this.deps.instructions.get().then((t) => { this.instrSaved = t; this.instr = t; if (!this.root.hidden) this.render(); }).catch(() => {});
     void this.deps.external().then((x) => { this.ext = x; if (!this.root.hidden) this.render(); }).catch(() => {});
+  }
+
+  /** Personal instructions for every agent, like the global CLAUDE.md of Claude Code: on this computer only, never in a model. */
+  private instructionsGroup(): HTMLElement {
+    const box = el('textarea', {
+      id: 'st-instructions', className: 'st-instr', rows: 6, spellcheck: false, disabled: this.instrSaved === null,
+      placeholder: 'For example:\nIn print settings, set the bed temperature 5 degrees above the filament default.\nName parts in English.',
+    });
+    box.value = this.instr;
+    box.maxLength = INSTRUCTIONS_MAX;
+    const save = el('button', { className: 'btn sm', id: 'st-instr-save', disabled: this.instrSaved === null || this.instr === this.instrSaved }, 'Save');
+    const count = el('span', { className: 'st-instr-n', id: 'st-instr-n', textContent: `${this.instr.length} / ${INSTRUCTIONS_MAX}` });
+    box.addEventListener('input', () => {
+      this.instr = box.value;
+      save.disabled = this.instr === this.instrSaved;
+      count.textContent = `${this.instr.length} / ${INSTRUCTIONS_MAX}`;
+    });
+    save.addEventListener('click', () => {
+      save.disabled = true;
+      void this.deps.instructions.set(this.instr).then((r) => {
+        if (!r.ok) { this.deps.toast(r.error ?? 'The instructions were not saved.', 'error'); this.render(); return; }
+        this.instrSaved = r.text; this.instr = r.text;
+        this.deps.toast(r.text.trim() ? 'Saved. SOMA AI follows them from its next message, agents in a terminal read them with every build.' : 'Instructions removed.', 'ok');
+        this.render();
+      }).catch((e) => { this.deps.toast(errText(e), 'error'); this.render(); });
+    });
+    return group('Your instructions for the agent',
+      el('div', { className: 'st-field col' },
+        el('div', { className: 'st-fl' }, el('b', { textContent: 'Personal instructions' }),
+          el('span', { textContent: 'Your own rules for every model, in plain words: preferences, print settings, naming, how you want answers. SOMA AI follows them, and every agent in a terminal reads them with each soma build (and with soma instructions). They stay on this computer: never in a model, its ZIP or its history, and not part of SOMA itself.' })),
+        box, el('div', { className: 'st-instr-bar' }, count, save)));
   }
 
   /** External agents (E113): the switch and the commands that connect an agent to `soma mcp`. */
@@ -237,6 +274,7 @@ export class GeneralPage implements SettingsPage {
           hasCommand ? el('div', { className: 'st-tab-warn' }, icon('alert', 14, 2), el('span', {
             textContent: 'Each time you open a model, SOMA types your command into a terminal in the model’s folder. This includes models from other people. The command uses the model’s Python, and the terminal stays open after it finishes. Your command is saved only on this computer, never in the model file.',
           })) : null)),
+      this.instructionsGroup(),
       group('Start page',
         field('Check for new versions', 'The start page asks GitHub once per session whether a newer release exists. SOMA downloads and installs nothing by itself.',
           toggle('st-update', settings.start.updateCheck, 'Check for new versions', (on) => start('updateCheck', on))),

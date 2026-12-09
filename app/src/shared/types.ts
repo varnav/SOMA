@@ -729,6 +729,8 @@ export interface SomaApi {
   };
   /** Einstellungen der App (E81), in settings.json. `set` ändert nur die genannten Werte. */
   settings: { get(): Promise<SettingsState>; set(patch: SettingsPatch): Promise<SettingsResult> };
+  /** The user's personal instructions for every agent (a text file in the app data, never in a model). */
+  instructions: { get(): Promise<string>; set(text: string): Promise<{ ok: boolean; error?: string; text: string }> };
   /** Speicherplatz der App-Daten (E81). */
   storage: {
     stats(): Promise<StorageStats>;

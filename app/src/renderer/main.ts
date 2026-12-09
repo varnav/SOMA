@@ -294,6 +294,7 @@ const generalPage = new GeneralPage($('st-general'), {
   startChanged: () => { renderTourCard(); if (!$('start').hidden) void renderUpdate(); },
   external: () => api.external.info(),
   copy: (text) => api.copyText(text),
+  instructions: api.instructions,
 });
 const viewerPage = new ViewerPage($('st-viewer'), { current: () => appSettings, set: (patch) => changeSettings(patch), toast });
 const storagePage = new StoragePage($('st-storage'), { api: api.storage, toast });

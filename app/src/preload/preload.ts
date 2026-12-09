@@ -154,6 +154,10 @@ const api: SomaApi = {
     get: () => ipcRenderer.invoke('settings:get'),
     set: (patch) => ipcRenderer.invoke('settings:set', patch),
   },
+  instructions: {
+    get: () => ipcRenderer.invoke('instructions:get'),
+    set: (text) => ipcRenderer.invoke('instructions:set', text),
+  },
   storage: {
     stats: () => ipcRenderer.invoke('storage:stats'),
     open: (area) => ipcRenderer.invoke('storage:open', area),

@@ -20,6 +20,7 @@ import { initLog, log } from './log';
 import { adoptLoginShellPath, appIcon, editBackupsDir, helpDir, libraryBackupsDir, logsDir, pythonExe, settingsFile, skillDirs, skillsDir, thumbnailsDir, userDataDir, userSkillsDir, workspacesDir } from './paths';
 import { samePath } from './animations';
 import { SOMA_VERSION } from '../shared/version';
+import { readInstructions, writeInstructions } from './instructions';
 import { readSettings, writeSettings } from './settings';
 import { checkUpdate } from './updates';
 import { areaDir, clearPreviews, isStorageArea, storageStats } from './storage';
@@ -553,6 +554,15 @@ function registerIpc(ctl: ProjectController): void {
       if (r.ok) setExternalAllowed(r.settings.external.allow);
       return r;
     } catch (e) { return { ok: false, error: e instanceof Error ? e.message : String(e), ...readSettings() }; }
+  });
+  // The user's personal instructions for the agent: a text file of this computer. SOMA AI has them in its system prompt,
+  // so a change restarts pi (the conversation goes on); agents in a terminal read the file at every `soma build`
+  ipcMain.handle('instructions:get', () => readInstructions());
+  ipcMain.handle('instructions:set', (_e, text: unknown) => {
+    const before = readInstructions();
+    const r = writeInstructions(text);
+    if (r.ok && r.text !== before) ctl.session?.ai.restart('other personal instructions');
+    return r;
   });
   ipcMain.handle('storage:stats', () => storageStats());
   ipcMain.handle('storage:open', async (_e, area: unknown): Promise<FileOpResult> => {
