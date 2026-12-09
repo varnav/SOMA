@@ -412,7 +412,7 @@ The folder itself is the model: there is no .soma file to save, and your files s
 
 ![Settings](../help/settings.png)
 
-1. **General**: the tabs of the agent area when a model opens, the start page (checking GitHub for new versions, the tutorial card), the build time limit (10 minutes unless you change it, or no limit) and external agents (see "External agents").
+1. **General**: the tabs of the agent area when a model opens, the start page (checking GitHub for new versions, the tutorial card), the build time limit (10 minutes unless you change it, or no limit), your personal instructions for the agent and external agents (see "External agents").
 2. **Tabs when a model opens**: up to three, the first one is in front. Each is SOMA AI, an empty terminal, one of the agents (Claude Code, OpenCode, Codex, Gemini CLI) or your own command, to start other agent harnesses or command line tools automatically. By default only SOMA AI opens.
 3. **Viewer**: mouse buttons like in your CAD program, zoom direction, perspective or orthographic, display when a model opens, units (millimetres or inches) and decimal places of measurements. With inches, measuring, the selection, the section and analyses show inches (FEM stresses in psi and forces in lbf), the model stays in millimetres and the agent learns that you work in inches. Inch screws to ASME B18.3 (`1/4-20`, `#10-32`) with their holes are among the standard parts the agent uses.
 4. **SOMA AI**: sign in and out, the model SOMA AI thinks with (with a search) and its effort, what the conversation of the open model used, what SOMA AI may do, and the note about its risks again.
@@ -420,6 +420,8 @@ The folder itself is the model: there is no .soma file to save, and your files s
 6. **Shortcuts**: all keys and mouse actions.
 7. **Storage**: how much space SOMA's data takes, and clearing the preview cache.
 8. **About**: versions, components and the agents found, and the folders of SOMA including its logs.
+
+Personal instructions are your own rules for every model, in plain words ("print settings: bed temperature 5 degrees above the default"). They are one text file on this computer, never in a model, its ZIP or its history. SOMA AI follows them from its next message, and agents in a terminal get them from `soma build` and `soma instructions`. Saving them restarts nothing you can see.
 
 Your own command is typed into a terminal in the model folder each time a model opens, like an agent started with +.
 It runs with the model's Python, so `python my_tool.py` finds the model's packages. When the command ends, the terminal
