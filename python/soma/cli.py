@@ -206,7 +206,7 @@ def _export_one(shape, fmt, path, name="part", mesh_opts=None):
 
 
 def _export_bambu(parts, path, cfg, mesh_opts, title=None):
-    """Bambu Studio project 3MF (bambu.py) with all given parts on one plate: mm and Z up always, the detail option
+    """Bambu Studio project 3MF (bambu.py) with all given parts, on one plate or as many as they need: mm and Z up always, the detail option
     still applies. parts: dicts with shape and name."""
     from . import bambu, meshexport
     items, notes = [], []
@@ -920,7 +920,7 @@ def main(argv=None):
                    help="3mf: a Bambu Studio project with the print settings from print-settings.json (see the skill "
                         "for 3D printing), ready to slice")
     e.add_argument("--plate", action="store_true",
-                   help="with --bambu: all chosen parts on one plate in one file (default: one file per part)")
+                   help="with --bambu: all chosen parts in one file, on one plate or as many plates as they need (default: one file per part)")
     e.add_argument("--print-settings", help="with --bambu: settings file (default: print-settings.json in the project)")
     e.add_argument("--project", default=".")
     e.set_defaults(func=cmd_export)

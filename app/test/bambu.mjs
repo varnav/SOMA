@@ -1,0 +1,125 @@
+// Test for the Bambu Studio project export without the app: `soma export --all --format 3mf --bambu --plate` puts the
+// parts on one plate when they fit and on as many plates as they need when they do not. An own reader (not bambu.py)
+// checks the 3MF: one <plate> per plate in model_settings.config, every part on exactly one plate, each item inside the
+// printable area of its plate (Bambu Studio's grid of plates), a part larger than the bed alone on its plate. With Bambu
+// Studio installed, its command line slices the files: one G-code per plate. Call: npm run test:bambu.
+import { spawnSync } from 'node:child_process';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { checker, cleanup } from './harness.mjs';
+
+const t = checker();
+const { check } = t;
+
+const PY = process.env.SOMA_PYTHON || path.join(process.env.LOCALAPPDATA ?? '', 'soma-dev', 'venv', 'Scripts', 'python.exe');
+const ENV = { ...process.env, PYTHONUTF8: '1', PYTHONIOENCODING: 'utf-8' };
+const run = (args, cwd) => spawnSync(PY, args, { encoding: 'utf8', env: ENV, cwd, windowsHide: true, timeout: 15 * 60 * 1000 });
+const work = fs.mkdtempSync(path.join(os.tmpdir(), 'soma-bambu-'));
+
+const project = (name, parts) => {
+  const dir = path.join(work, name);
+  fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(path.join(dir, 'model.py'), 'import cadquery as cq\nfrom soma import add_part\n'
+    + parts.map(([n, w, d, h]) => `add_part(${JSON.stringify(n)}, cq.Workplane().box(${w}, ${d}, ${h}))\n`).join(''));
+  fs.writeFileSync(path.join(dir, 'print-settings.json'), JSON.stringify({ printer: 'Bambu Lab P2S 0.4 nozzle', filament: 'Bambu PLA Basic' }));
+  const b = run(['-m', 'soma', 'build', '--project', dir], dir);
+  if (b.status !== 0) throw new Error(`build ${name}: ${b.stderr || b.stdout}`);
+  const e = run(['-m', 'soma', 'export', '--all', '--format', '3mf', '--bambu', '--plate', '--project', dir], dir);
+  const rel = /^exported: (.+\.3mf)$/m.exec(e.stdout)?.[1];
+  const out = rel ? path.resolve(dir, rel) : '';
+  return { dir, out, ok: e.status === 0 && !!out && fs.existsSync(out), log: `${e.stdout}\n${e.stderr}` };
+};
+
+// Reads the 3MF itself: plates with their objects, item places, the printable area. One JSON object on stdout
+const READ = String.raw`
+import json, math, re, sys, zipfile
+z = zipfile.ZipFile(sys.argv[1])
+model = z.read("3D/3dmodel.model").decode()
+ms = z.read("Metadata/model_settings.config").decode()
+ps = json.loads(z.read("Metadata/project_settings.config"))
+# Without Bambu Studio installed the file may carry no printable area: bambu.py then assumes a 256 mm square
+area = [tuple(float(c) for c in p.split("x")) for p in ps.get("printable_area") or ["0x0", "256x0", "256x256", "0x256"]]
+x0, x1 = min(p[0] for p in area), max(p[0] for p in area)
+y0, y1 = min(p[1] for p in area), max(p[1] for p in area)
+names = {m.group(1): m.group(2) for m in re.finditer(r'<object id="(\d+)">\s*<metadata key="name" value="([^"]*)"', ms)}
+plates = [re.findall(r'key="object_id" value="(\d+)"', p) for p in re.findall(r"<plate>(.*?)</plate>", ms, re.S)]
+items = {m.group(1): (float(m.group(2)), float(m.group(3)))
+         for m in re.finditer(r'<item objectid="(\d+)"[^>]*transform="(?:\S+ ){9}(\S+) (\S+) \S+"', model)}
+# Bambu Studio's grid of plates: about sqrt(n) columns, a fifth of the plate between plates, rows towards -Y
+n = len(plates); v = math.sqrt(n); cols = round(v) + (1 if v > round(v) else 0)
+out = []
+for k, objs in enumerate(plates):
+    row, col = divmod(k, cols)
+    ox, oy = col * (x1 - x0) * 1.2, -row * (y1 - y0) * 1.2
+    out.append([{"name": names.get(o), "x": items[o][0] - ox, "y": items[o][1] - oy} for o in objs])
+print(json.dumps({"plates": out, "bed": [x0, x1, y0, y1], "items": len(items)}))
+`;
+const read = (file) => {
+  const r = run(['-c', READ, file]);
+  if (r.status !== 0) throw new Error(r.stderr);
+  return JSON.parse(r.stdout.trim().split('\n').pop());
+};
+const inside = (info, sizes) => info.plates.every((pl) => pl.every((it) => {
+  const [w, d] = sizes[it.name];
+  const [x0, x1, y0, y1] = info.bed;
+  return it.x - w / 2 >= x0 - 1e-6 && it.x + w / 2 <= x1 + 1e-6 && it.y - d / 2 >= y0 - 1e-6 && it.y + d / 2 <= y1 + 1e-6;
+}));
+const studio = run(['-c', 'from soma import bambu; print(bambu.studio_exe() or "")']).stdout.trim();
+const slice = (file) => {
+  const out = fs.mkdtempSync(path.join(work, 'slice-'));
+  spawnSync(studio, ['--slice', '0', '--outputdir', out, file], { windowsHide: true, timeout: 15 * 60 * 1000 });
+  const res = fs.existsSync(path.join(out, 'result.json')) ? JSON.parse(fs.readFileSync(path.join(out, 'result.json'), 'utf8')) : {};
+  return { code: res.return_code, error: res.error_string, gcodes: fs.readdirSync(out).filter((f) => /^plate_\d+\.gcode$/.test(f)).length };
+};
+
+try {
+  // 1) Three small parts: one plate, as before
+  const small = [['A', 60, 60, 10], ['B', 40, 40, 10], ['C', 30, 50, 10]];
+  const one = project('one', small);
+  const i1 = one.ok ? read(one.out) : null;
+  const sizes1 = Object.fromEntries(small.map(([n, w, d]) => [n, [w, d]]));
+  check('Parts that fit: one plate with all of them, no note about plates', one.ok && i1.plates.length === 1 && i1.plates[0].length === 3
+    && inside(i1, sizes1) && !/plates/.test(one.log), one.log.trim().slice(-300));
+
+  // 2) Three large and six small parts: three plates, each part on exactly one, inside its plate
+  const mixed = [...[0, 1, 2].map((i) => [`Big ${i}`, 150, 120, 10]), ...[0, 1, 2, 3, 4, 5].map((i) => [`Small ${i}`, 40, 40, 10])];
+  const many = project('many', mixed);
+  const i2 = many.ok ? read(many.out) : null;
+  const sizes2 = Object.fromEntries(mixed.map(([n, w, d]) => [n, [w, d]]));
+  const onPlates = i2 ? i2.plates.flat().map((it) => it.name).sort() : [];
+  check('Parts that do not fit one plate: several plates, each part on exactly one, every one inside its plate',
+    many.ok && i2.plates.length === 3 && i2.items === 9 && JSON.stringify(onPlates) === JSON.stringify(Object.keys(sizes2).sort())
+    && inside(i2, sizes2), JSON.stringify(i2?.plates.map((p) => p.map((it) => it.name))));
+  check('The export says the parts are on several plates', /do not fit on one plate: they are on 3 plates/.test(many.log), many.log.trim().slice(-300));
+
+  // 3) Five plates (two rows of plates in Bambu Studio's grid)
+  const five = project('five', [0, 1, 2, 3, 4].map((i) => [`P${i}`, 200, 200, 5]));
+  const i3 = five.ok ? read(five.out) : null;
+  check('Five parts the size of a plate: five plates, the second row of plates placed right',
+    five.ok && i3.plates.length === 5 && i3.plates.every((p) => p.length === 1)
+    && inside(i3, Object.fromEntries([0, 1, 2, 3, 4].map((i) => [`P${i}`, [200, 200]]))), JSON.stringify(i3?.plates));
+
+  // 4) A part larger than the bed: a plate of its own, the others stay printable
+  const huge = project('huge', [['Huge', 300, 50, 5], ['Ok 1', 50, 50, 5], ['Ok 2', 50, 50, 5]]);
+  const i4 = huge.ok ? read(huge.out) : null;
+  const hugePlate = i4?.plates.find((p) => p.some((it) => it.name === 'Huge'));
+  check('A part larger than the bed: alone on its plate, with a warning', huge.ok && hugePlate?.length === 1 && i4.plates.length === 2
+    && /does not fit the build volume.*plate of its own/.test(huge.log), huge.log.trim().slice(-300));
+
+  // 5) Bambu Studio slices every plate
+  if (!studio) console.log('NOTE   Bambu Studio is not installed: the files were not sliced');
+  else {
+    const s1 = slice(one.out), s2 = slice(many.out), s3 = slice(five.out);
+    check('Bambu Studio slices the one-plate file', s1.code === 0 && s1.gcodes === 1, JSON.stringify(s1));
+    check('Bambu Studio slices all three plates', s2.code === 0 && s2.gcodes === 3, JSON.stringify(s2));
+    check('Bambu Studio slices all five plates', s3.code === 0 && s3.gcodes === 5, JSON.stringify(s3));
+  }
+} catch (e) {
+  console.log('ABORTED:', e.message);
+  t.fail();
+} finally {
+  cleanup(work);
+}
+console.log(t.fails ? `\n${t.fails} failed` : '\nAll OK');
+process.exit(t.fails ? 1 : 0);

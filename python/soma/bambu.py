@@ -19,6 +19,7 @@ carries the complete profile of the printer, not only the changes. Without a Bam
 the changes and the preset names, and Bambu Studio fills in its defaults when it opens the file.
 """
 import json
+import math
 import os
 import re
 import sys
@@ -40,6 +41,8 @@ DEFAULT_FILAMENT = "Bambu PLA Basic"
 PLATE_GAP = 8.0
 # Distance from the plate's edges, mm: the skirt and the purge line need room, Bambu Studio refuses parts over the edge
 EDGE_MARGIN = 15.0
+# Space between Bambu Studio's plates in its scene, a share of the plate size (LOGICAL_PART_PLATE_GAP in its source)
+PLATE_SPACING = 1 / 5
 # Keys of a preset file that are not settings
 _META = {"name", "inherits", "instantiation", "setting_id", "type", "from", "description", "version",
          "is_custom_defined", "filament_id", "base_id", "renamed_from"}
@@ -677,9 +680,34 @@ def bed_center(project):
         return 128.0, 128.0
 
 
+def _bed(project):
+    """Printable area (x0, x1, y0, y1) and height of the printer in mm (height 0: unknown), 256 mm square without one."""
+    try:
+        area = [tuple(float(c) for c in p.split("x")) for p in project["printable_area"]]
+        return (min(p[0] for p in area), max(p[0] for p in area), min(p[1] for p in area), max(p[1] for p in area),
+                float(project.get("printable_height", 0) or 0))
+    except Exception:
+        return 0.0, 256.0, 0.0, 256.0, 0.0
+
+
+def _plate_columns(count):
+    """Columns of Bambu Studio's grid of plates (PartPlateList::compute_colum_count): about the square root."""
+    value = math.sqrt(count)
+    return int(round(value)) + (1 if value > round(value) else 0)
+
+
+def plate_origin(index, count, width, depth):
+    """Where Bambu Studio puts plate `index` (from 0) of `count` in its scene (PartPlateList::compute_origin): a grid,
+    left to right, then rows towards -Y, a fifth of the plate between plates. Items on that plate are placed there."""
+    cols = _plate_columns(count)
+    row, col = divmod(index, cols)
+    return col * width * (1 + PLATE_SPACING), -row * depth * (1 + PLATE_SPACING)
+
+
 def _place(items, cfg, project, warnings):
-    """Rotates each part as asked, stands it on the bed and arranges the parts on one plate in rows. Returns
-    [(name, positions, triangles, (x, y))] with positions centered on x/y 0 and z from 0, (x, y) the item's place."""
+    """Rotates each part as asked, stands it on the bed and arranges the parts in rows, on as many plates as they
+    need. Returns [(name, positions, triangles, (x, y), plate)] with positions centered on x/y 0 and z from 0, (x, y)
+    the item's place on its plate and plate its number from 0."""
     prepared = []
     for name, bodies in items:
         pos, tri = _merge(bodies)
@@ -688,52 +716,66 @@ def _place(items, cfg, project, warnings):
         lo, hi = pos.min(axis=0), pos.max(axis=0)
         pos = pos - np.array([(lo[0] + hi[0]) / 2, (lo[1] + hi[1]) / 2, lo[2]])
         prepared.append((name, pos, tri, hi - lo))
-    try:
-        area = [tuple(float(c) for c in p.split("x")) for p in project["printable_area"]]
-        x0, x1 = min(p[0] for p in area), max(p[0] for p in area)
-        y0, y1 = min(p[1] for p in area), max(p[1] for p in area)
-        bz = float(project.get("printable_height", 0) or 0)
-    except Exception:
-        x0, x1, y0, y1, bz = 0.0, 256.0, 0.0, 256.0, 0.0
+    x0, x1, y0, y1, bz = _bed(project)
     for name, _, _, size in prepared:
         if size[0] > x1 - x0 or size[1] > y1 - y0 or (bz and size[2] > bz):
             warnings.append(f"{name!r} ({size[0]:.1f} x {size[1]:.1f} x {size[2]:.1f} mm) does not fit the build volume "
-                            f"({x1 - x0:.0f} x {y1 - y0:.0f}{f' x {bz:.0f}' if bz else ''} mm)")
+                            f"({x1 - x0:.0f} x {y1 - y0:.0f}{f' x {bz:.0f}' if bz else ''} mm)"
+                            + (": it gets a plate of its own, Bambu Studio will not slice that plate" if len(prepared) > 1 else ""))
     if len(prepared) == 1:
-        return [(prepared[0][0], prepared[0][1], prepared[0][2], ((x0 + x1) / 2, (y0 + y1) / 2))]
-    # Rows from the bed's front edge, tallest parts first, PLATE_GAP between parts
-    order = sorted(range(len(prepared)), key=lambda i: -prepared[i][3][1])
-    spots, x, y, row_h = {}, x0 + EDGE_MARGIN, y0 + EDGE_MARGIN, 0.0
-    overflow = False
+        return [(prepared[0][0], prepared[0][1], prepared[0][2], ((x0 + x1) / 2, (y0 + y1) / 2), 0)]
+    # Rows from the bed's front edge, deepest parts first, PLATE_GAP between parts. Each part goes onto the first plate
+    # with room for it (the end of its last row or a new row), otherwise onto a new plate. A part larger than the bed
+    # gets a plate of its own (warned above)
+    left, right, front, back = x0 + EDGE_MARGIN, x1 - EDGE_MARGIN + 1e-6, y0 + EDGE_MARGIN, y1 - EDGE_MARGIN + 1e-6
+    order = sorted(range(len(prepared)), key=lambda i: (-prepared[i][3][1], -prepared[i][3][0]))
+    plates, spots = [], {}  # per plate [x, y, row depth]: where its last row goes on
     for i in order:
         w, d = prepared[i][3][0], prepared[i][3][1]
-        if x + w > x1 - EDGE_MARGIN + 1e-6 and x > x0 + EDGE_MARGIN:
-            x, y, row_h = x0 + EDGE_MARGIN, y + row_h + PLATE_GAP, 0.0
-        if y + d > y1 - EDGE_MARGIN + 1e-6:
-            overflow = True
-        spots[i] = (x + w / 2, y + d / 2)
-        x += w + PLATE_GAP
-        row_h = max(row_h, d)
-    if overflow:
-        warnings.append(f"the {len(prepared)} parts do not all fit on one plate, some are placed beyond its edge. "
-                        "Export the parts one by one, or arrange them in Bambu Studio")
-    return [(n, p, t, spots[i]) for i, (n, p, t, _) in enumerate(prepared)]
+        if left + w > right or front + d > back:
+            # Larger than the bed: a plate of its own, closed for the others, so their plates still slice
+            plates.append([math.inf, math.inf, 0.0])
+            spots[i] = (len(plates) - 1, ((x0 + x1) / 2, (y0 + y1) / 2))
+            continue
+        for k, pl in enumerate(plates):
+            x, y, row_d = pl
+            if x + w <= right and y + d <= back:  # at the end of the last row
+                break
+            if y + row_d + PLATE_GAP + d <= back and left + w <= right:  # a new row
+                pl[:] = [left, y + row_d + PLATE_GAP, 0.0]
+                break
+        else:
+            plates.append([left, front, 0.0])
+            k, pl = len(plates) - 1, plates[-1]
+        x, y, row_d = pl
+        spots[i] = (k, (x + w / 2, y + d / 2))
+        pl[:] = [x + w + PLATE_GAP, y, max(row_d, d)]
+    if len(plates) > 1:
+        warnings.append(f"the {len(prepared)} parts do not fit on one plate: they are on {len(plates)} plates "
+                        "(Bambu Studio shows them side by side, \"Slice all\" slices every plate)")
+    return [(n, p, t, spots[i][1], spots[i][0]) for i, (n, p, t, _) in enumerate(prepared)]
 
 
 def write_bambu_3mf(path, items, cfg=None, profiles=None, title=None):
     """Writes a Bambu Studio project: items is a list of (name, bodies), each part standing on the bed (rotated as
-    asked), all on one plate, with the project settings and the per-object settings from cfg (see the module
-    docstring). Returns warnings."""
+    asked), on one plate or, when they do not fit, on as many plates as they need, with the project settings and the
+    per-object settings from cfg (see the module docstring). Returns warnings."""
     cfg = cfg or {}
     project, warnings = build_project_settings(cfg, profiles)
     placed = _place(items, cfg, project, warnings)
+    count = max(p[4] for p in placed) + 1
+    x0, x1, y0, y1, _ = _bed(project)
     objects = cfg.get("objects") or {}
     title = title or (placed[0][0] if len(placed) == 1 else "SOMA plate")
     uid = lambda n: f"{n:08x}-{uuid.uuid4().hex[8:12]}-4{uuid.uuid4().hex[13:16]}-9{uuid.uuid4().hex[17:20]}-{uuid.uuid4().hex[20:32]}"
     ns = (f'{_NS} xmlns:p="http://schemas.microsoft.com/3dmanufacturing/production/2015/06" '
           'xmlns:BambuStudio="http://schemas.bambulab.com/package/2021" unit="millimeter" xml:lang="en-US" requiredextensions="p"')
-    files, res, build, meta, inst = {}, [], [], [], []
-    for n, (name, pos, tri, (px, py)) in enumerate(placed, start=1):
+    files, res, build, meta = {}, [], [], []
+    inst = [[] for _ in range(count)]  # the instances of each plate
+    for n, (name, pos, tri, (px, py), plate) in enumerate(placed, start=1):
+        # The 3MF places items in Bambu Studio's scene, where every plate has its own spot
+        ox, oy = plate_origin(plate, count, x1 - x0, y1 - y0)
+        px, py = px + ox, py + oy
         # Object ids are unique across all files of the package: the mesh is 2n-1, the object that places it 2n
         mid, oid, uidn = 2 * n - 1, 2 * n, n * 10
         verts = "".join(f'<vertex x="{_num(x)}" y="{_num(y)}" z="{_num(z)}"/>' for x, y, z in pos.tolist())
@@ -763,12 +805,12 @@ def write_bambu_3mf(path, items, cfg=None, profiles=None, title=None):
                     '   <metadata key="source_object_id" value="0"/>\n   <metadata key="source_volume_id" value="0"/>\n'
                     f'   <mesh_stat face_count="{len(tri)}" edges_fixed="0" degenerate_facets="0" facets_removed="0" '
                     'facets_reversed="0" backwards_edges="0"/>\n  </part>\n </object>\n')
-        inst.append(f'  <model_instance>\n   <metadata key="object_id" value="{oid}"/>\n'
+        inst[plate].append(f'  <model_instance>\n   <metadata key="object_id" value="{oid}"/>\n'
                     f'   <metadata key="instance_id" value="0"/>\n   <metadata key="identify_id" value="{n}"/>\n'
                     '  </model_instance>\n')
     unknown = [k for k in objects if k not in {p[0] for p in placed} | {p[0].replace(" ", "_") for p in placed}]
     if unknown and len(placed) > 1:
-        warnings.append(f"\"objects\" in the settings names no part on this plate: {', '.join(unknown)}")
+        warnings.append(f"\"objects\" in the settings names no part in this file: {', '.join(unknown)}")
     files["3D/3dmodel.model"] = (
         f'<?xml version="1.0" encoding="UTF-8"?>\n<model {ns}>\n'
         # Bambu Studio only reads project_settings.config from files whose Application starts with
@@ -779,9 +821,10 @@ def write_bambu_3mf(path, items, cfg=None, profiles=None, title=None):
         f' <metadata name="Title">{_xml(title)}</metadata>\n <resources>\n{"".join(res)} </resources>\n'
         f' <build p:UUID="{uid(4)}">\n{"".join(build)} </build>\n</model>\n')
     files["Metadata/model_settings.config"] = (
-        '<?xml version="1.0" encoding="UTF-8"?>\n<config>\n' + "".join(meta) + ' <plate>\n'
-        '  <metadata key="plater_id" value="1"/>\n  <metadata key="plater_name" value=""/>\n'
-        '  <metadata key="locked" value="false"/>\n' + "".join(inst) + ' </plate>\n</config>\n')
+        '<?xml version="1.0" encoding="UTF-8"?>\n<config>\n' + "".join(meta) + "".join(
+            f' <plate>\n  <metadata key="plater_id" value="{k + 1}"/>\n  <metadata key="plater_name" value=""/>\n'
+            '  <metadata key="locked" value="false"/>\n' + "".join(inst[k]) + ' </plate>\n' for k in range(count))
+        + '</config>\n')
     files["Metadata/project_settings.config"] = json.dumps(project, indent=4, ensure_ascii=False)
     files["[Content_Types].xml"] = (
         '<?xml version="1.0" encoding="UTF-8"?>\n<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">\n'
