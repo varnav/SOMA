@@ -207,17 +207,41 @@ def _export_one(shape, fmt, path, name="part", mesh_opts=None):
 
 def _export_bambu(parts, path, cfg, mesh_opts, title=None):
     """Bambu Studio project 3MF (bambu.py) with all given parts, on one plate or as many as they need: mm and Z up always, the detail option
-    still applies. parts: dicts with shape and name."""
-    from . import bambu, meshexport
+    still applies. parts: registry entries, each turned into its print orientation (add_part(print_rotate=...))."""
+    from . import bambu, meshexport, printpose
+    after = _settings_rotation(cfg)
     items, notes = [], []
     for p in parts:
-        lin, ang = meshexport.detail_tolerance(p["shape"], (mesh_opts or {}).get("detail", "normal"), (mesh_opts or {}).get("tol"))
-        bodies = meshexport.body_meshes(p["shape"], p["name"], lin, ang)
+        shape = printpose.for_print(p)
+        flat = printpose.note_for(p, after)
+        if flat:
+            notes.append(flat)
+        lin, ang = meshexport.detail_tolerance(shape, (mesh_opts or {}).get("detail", "normal"), (mesh_opts or {}).get("tol"))
+        bodies = meshexport.body_meshes(shape, p["name"], lin, ang)
         if not bodies:
             raise RuntimeError(f"The part {p['name']!r} could not be meshed (no faces with triangles)")
         notes += meshexport.problems(bodies)
         items.append((p["name"], bodies))
     return notes + bambu.write_bambu_3mf(path, items, cfg, title=title)
+
+
+def _settings_rotation(cfg):
+    """The "rotate" of print-settings.json as a matrix (it turns every part after its own print_rotate), or None."""
+    from . import printpose
+    try:
+        return printpose.matrix([float(a) for a in cfg["rotate"]]) if (cfg or {}).get("rotate") else None
+    except (TypeError, ValueError, KeyError):
+        return None  # read_settings reports a broken value, the check for lying flat then goes without it
+
+
+def _print_shape(p, fmt):
+    """The part as it goes into a file of format fmt: turned into its print orientation for slicer formats, with a
+    note when it does not lie flat. Other formats keep the model's pose."""
+    from . import printpose
+    if fmt not in printpose.PRINT_FORMATS:
+        return p["shape"], []
+    flat = printpose.note_for(p)
+    return printpose.for_print(p), [flat] if flat else []
 
 
 def cmd_export(args):
@@ -327,7 +351,8 @@ def cmd_export(args):
             if bambu_cfg is not None:
                 notes = _export_bambu([p], path, bambu_cfg, mesh_opts)
             else:
-                notes = _export_one(p["shape"], fmt, path, p["name"], mesh_opts)
+                shape, notes = _print_shape(p, fmt)
+                notes = notes + _export_one(shape, fmt, path, p["name"], mesh_opts)
             # Im Projekt relativ (so liest es der Agent), ein Ziel ausserhalb (Speicherdialog der App) absolut
             print(f"exported: {path.relative_to(root).as_posix() if path.is_relative_to(root) else path.as_posix()}")
             for n in notes:

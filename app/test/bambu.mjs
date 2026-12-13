@@ -3,7 +3,9 @@
 // checks the 3MF: one <plate> per plate in model_settings.config, every part on exactly one plate, each item inside the
 // printable area of its plate (Bambu Studio's grid of plates), a part larger than the bed alone on its plate, several
 // plates named after their parts (one plate stays unnamed). With Bambu Studio installed, its command line slices the
-// files: one G-code per plate. Call: npm run test:bambu.
+// files: one G-code per plate. Also the print orientation, add_part(print_rotate=...): exports for printing (3MF, STL)
+// lay the parts flat while STEP keeps the assembled pose, parts of a turned component lie as their own model says, and a
+// part that does not lie flat gets a note with the fix. And --out with a file name. Call: npm run test:bambu.
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -18,19 +20,29 @@ const ENV = { ...process.env, PYTHONUTF8: '1', PYTHONIOENCODING: 'utf-8' };
 const run = (args, cwd) => spawnSync(PY, args, { encoding: 'utf8', env: ENV, cwd, windowsHide: true, timeout: 15 * 60 * 1000 });
 const work = fs.mkdtempSync(path.join(os.tmpdir(), 'soma-bambu-'));
 
-const project = (name, parts) => {
+// A model from its files (model.py and others such as components/), built, then exported as one Bambu project
+const modelProject = (name, files) => {
   const dir = path.join(work, name);
-  fs.mkdirSync(dir, { recursive: true });
-  fs.writeFileSync(path.join(dir, 'model.py'), 'import cadquery as cq\nfrom soma import add_part\n'
-    + parts.map(([n, w, d, h]) => `add_part(${JSON.stringify(n)}, cq.Workplane().box(${w}, ${d}, ${h}))\n`).join(''));
+  for (const [rel, text] of Object.entries(files)) {
+    fs.mkdirSync(path.dirname(path.join(dir, rel)), { recursive: true });
+    fs.writeFileSync(path.join(dir, rel), text);
+  }
   fs.writeFileSync(path.join(dir, 'print-settings.json'), JSON.stringify({ printer: 'Bambu Lab P2S 0.4 nozzle', filament: 'Bambu PLA Basic' }));
   const b = run(['-m', 'soma', 'build', '--project', dir], dir);
   if (b.status !== 0) throw new Error(`build ${name}: ${b.stderr || b.stdout}`);
-  const e = run(['-m', 'soma', 'export', '--all', '--format', '3mf', '--bambu', '--plate', '--project', dir], dir);
-  const rel = /^exported: (.+\.3mf)$/m.exec(e.stdout)?.[1];
-  const out = rel ? path.resolve(dir, rel) : '';
-  return { dir, out, ok: e.status === 0 && !!out && fs.existsSync(out), log: `${e.stdout}\n${e.stderr}` };
+  return { dir, ...exportIn(dir, ['--all', '--format', '3mf', '--bambu', '--plate']) };
 };
+// soma export in a model folder: the file it wrote (absolute), its log and exit code
+const exportIn = (dir, args) => {
+  const e = run(['-m', 'soma', 'export', ...args, '--project', dir], dir);
+  const rel = /^exported: (.+)$/m.exec(e.stdout)?.[1];
+  const out = rel ? path.resolve(dir, rel) : '';
+  return { out, code: e.status, ok: e.status === 0 && !!out && fs.existsSync(out), log: `${e.stdout}\n${e.stderr}` };
+};
+const project = (name, parts) => modelProject(name, {
+  'model.py': 'import cadquery as cq\nfrom soma import add_part\n'
+    + parts.map(([n, w, d, h]) => `add_part(${JSON.stringify(n)}, cq.Workplane().box(${w}, ${d}, ${h}))\n`).join(''),
+});
 
 // Reads the 3MF itself: plates with their objects, item places, the printable area. One JSON object on stdout
 const READ = String.raw`
@@ -56,7 +68,14 @@ for k, objs in enumerate(plates):
     row, col = divmod(k, cols)
     ox, oy = col * (x1 - x0) * 1.2, -row * (y1 - y0) * 1.2
     out.append([{"name": names.get(o), "x": items[o][0] - ox, "y": items[o][1] - oy} for o in objs])
-print(json.dumps({"plates": out, "names": pnames, "bed": [x0, x1, y0, y1], "items": len(items)}))
+# Height of every object as it lies on the bed (its mesh, z from the lowest to the highest vertex)
+heights = {}
+for oid, nm in names.items():
+    f = f"3D/Objects/object_{int(oid) // 2}.model"
+    if f in z.namelist():
+        zs = [float(v) for v in re.findall(r' z="([^"]+)"', z.read(f).decode())]
+        heights[nm] = round(max(zs) - min(zs), 2)
+print(json.dumps({"plates": out, "names": pnames, "heights": heights, "bed": [x0, x1, y0, y1], "items": len(items)}))
 `;
 const read = (file) => {
   const r = run(['-c', READ, file]);
@@ -89,11 +108,11 @@ const slice = (file) => {
 try {
   // 1) Three small parts: one plate, as before
   const small = [['A', 60, 60, 10], ['B', 40, 40, 10], ['C', 30, 50, 10]];
-  const one = project('one', small);
-  const i1 = one.ok ? read(one.out) : null;
+  const one1 = project('one', small);
+  const i1 = one1.ok ? read(one1.out) : null;
   const sizes1 = Object.fromEntries(small.map(([n, w, d]) => [n, [w, d]]));
-  check('Parts that fit: one plate with all of them, no note about plates', one.ok && i1.plates.length === 1 && i1.plates[0].length === 3
-    && inside(i1, sizes1) && !/plates/.test(one.log), one.log.trim().slice(-300));
+  check('Parts that fit: one plate with all of them, no note about plates', one1.ok && i1.plates.length === 1 && i1.plates[0].length === 3
+    && inside(i1, sizes1) && !/plates/.test(one1.log), one1.log.trim().slice(-300));
   check('One plate stays unnamed', JSON.stringify(i1?.names) === '[""]', JSON.stringify(i1?.names));
 
   // 2) Three large and six small parts: three plates, each part on exactly one, inside its plate
@@ -132,14 +151,101 @@ try {
   check('Long part names: short plate names, the first parts and "+N" for the others',
     long.ok && i5.names.length >= 2 && named(i5) && i5.names.some((n) => / \+\d+$/.test(n)), JSON.stringify(i5?.names));
 
-  // 6) Bambu Studio slices every plate
+  // 6) Print orientation: a shelf with upright sides. Without print_rotate the sides stand on their edge (a note
+  // names the fix), with it every part lies flat in the 3MF and the STL, the STEP of the whole model stays assembled
+  const SHELF = (rot) => `import cadquery as cq
+from soma import add_part
+side = cq.Workplane().box(12, 150, 240)
+add_part("Left side", side.translate((-106, 0, 120))${rot})
+add_part("Right side", side.translate((106, 0, 120))${rot})
+for i, z in enumerate((6, 117, 228)):
+    add_part(f"Board {i + 1}", cq.Workplane().box(200, 150, 12).translate((0, 0, z)))
+`;
+  const upright = modelProject('upright', { 'model.py': SHELF('') });
+  const i6 = upright.ok ? read(upright.out) : null;
+  const sideNote = /'Left side' does not lie flat for printing.*print_rotate=\(0, -90, 0\)/;
+  check('Without print_rotate: the sides stand upright, a note names the print_rotate that lays them flat, none for the boards',
+    upright.ok && i6.heights['Left side'] === 240 && sideNote.test(upright.log) && !/'Board \d' does not lie flat/.test(upright.log),
+    JSON.stringify(i6?.heights) + upright.log.trim().slice(-400));
+  const flat = modelProject('flat', { 'model.py': SHELF(', print_rotate=(0, -90, 0)') });
+  const i7 = flat.ok ? read(flat.out) : null;
+  check('With print_rotate: every part lies flat in the Bambu project, no note',
+    flat.ok && Object.values(i7.heights).length === 5 && Object.values(i7.heights).every((h) => h === 12) && !/does not lie flat/.test(flat.log),
+    JSON.stringify(i7?.heights) + flat.log.trim().slice(-300));
+  const extents = (code, file) => {
+    const r = run(['-c', code, file]);
+    return r.status === 0 ? JSON.parse(r.stdout.trim().split('\n').pop()) : r.stderr;
+  };
+  const stl = exportIn(flat.dir, ['Left side', '--format', 'stl']);
+  const stlSize = stl.ok ? extents(String.raw`
+import json, struct, sys
+d = open(sys.argv[1], "rb").read()
+n = struct.unpack("<I", d[80:84])[0]
+pts = [struct.unpack("<3f", d[84 + i * 50 + 12 + k * 12:84 + i * 50 + 24 + k * 12]) for i in range(n) for k in range(3)]
+print(json.dumps([round(max(p[a] for p in pts) - min(p[a] for p in pts), 1) for a in range(3)]))
+`, stl.out) : null;
+  check('The STL of a side lies flat too', stl.ok && JSON.stringify(stlSize) === '[240,150,12]', JSON.stringify(stlSize) + stl.log.trim().slice(-300));
+  const step = exportIn(flat.dir, ['--format', 'step', '--assembly']);
+  const stepSize = step.ok ? extents(String.raw`
+import json, sys
+import cadquery as cq
+b = cq.importers.importStep(sys.argv[1]).val().BoundingBox()
+print(json.dumps([round(b.xlen), round(b.ylen), round(b.zlen)]))
+`, step.out) : null;
+  check('The STEP of the model keeps the assembled pose (sides upright)', step.ok && JSON.stringify(stepSize) === '[224,150,240]',
+    JSON.stringify(stepSize) + step.log.trim().slice(-300));
+
+  // 7) A component turned in the model: its parts lie as its own model says (its print_rotate, or its own pose), a
+  // note for one of them names the fix in the component's terms. print_rotate on the instance overrides it
+  const comp = modelProject('comp', {
+    'components/Panel/model.py': `import cadquery as cq
+from soma import add_part
+add_part("Panel", cq.Workplane().box(12, 150, 240).translate((0, 0, 120)), print_rotate=(0, -90, 0))
+add_part("Foot", cq.Workplane().box(40, 40, 10))
+add_part("Post", cq.Workplane().box(10, 20, 100).translate((50, 0, 50)))
+`,
+    'model.py': `import cadquery as cq
+from soma import add_part, component
+a = component("Panel")
+a.loc = cq.Location((100, 0, 0), (1, 1, 0), 63)
+add_part("Unit", a)
+b = component("Panel")
+add_part("Override", b, print_rotate=(90, 0, 0))
+`,
+  });
+  const i8 = comp.ok ? read(comp.out) : null;
+  check('Parts of a turned component lie as in its own model, its print_rotate applies',
+    comp.ok && i8.heights.Panel === 12 && i8.heights.Foot === 10 && i8.heights.Post === 100, JSON.stringify(i8?.heights));
+  check('The note for a part of a component names print_rotate for the component\'s model, in its terms',
+    /'Post' does not lie flat.*print_rotate=\(0, -90, 0\) for this part in the component's own model \(components\/Panel\/model\.py\)/.test(comp.log),
+    comp.log.trim().slice(-500));
+  check('print_rotate on the instance turns every body of the component',
+    comp.ok && i8.heights['Panel (Override)'] === 150 && i8.heights['Post (Override)'] === 20 && i8.heights['Foot (Override)'] === 40,
+    JSON.stringify(i8?.heights));
+
+  // 8) --out with a file name: the file is written there, also over an existing one; wrong uses get a clear message
+  const again = exportIn(flat.dir, ['--all', '--format', '3mf', '--bambu', '--plate', '--out', 'exports/flat.3mf']);
+  const again2 = exportIn(flat.dir, ['--all', '--format', '3mf', '--bambu', '--plate', '--out', 'exports/flat.3mf']);
+  check('--out with a .3mf file name writes that file, also when it exists', again.ok && again2.ok
+    && path.relative(again2.out, path.join(flat.dir, 'exports', 'flat.3mf')) === '', again2.log.trim().slice(-300));
+  const one = exportIn(flat.dir, ['Board 1', '--format', 'stl', '--out', 'prints/board.stl']);
+  check('--out with a file name for one part, its folder is made', one.ok && fs.existsSync(path.join(flat.dir, 'prints', 'board.stl')), one.log.trim().slice(-300));
+  const several = exportIn(flat.dir, ['--all', '--format', 'stl', '--out', 'exports/all.stl']);
+  check('--out with one file name for several files: a clear message', several.code === 2 && /names one file, but the 5 parts give a file each/.test(several.log)
+    && !/Traceback/.test(several.log), several.log.trim().slice(-300));
+  const wrong = exportIn(flat.dir, ['--all', '--format', 'stl', '--out', 'exports/flat.3mf']);
+  check('--out naming an existing file of another format: a clear message', wrong.code === 2 && /is a file: give a folder, or a file name ending in \.stl/.test(wrong.log)
+    && !/Traceback/.test(wrong.log), wrong.log.trim().slice(-300));
+
+  // 9) Bambu Studio slices every plate
   if (!studio) console.log('NOTE   Bambu Studio is not installed: the files were not sliced');
   else {
-    const s1 = slice(one.out), s2 = slice(many.out), s3 = slice(five.out), s5 = slice(long.out);
+    const s1 = slice(one1.out), s2 = slice(many.out), s3 = slice(five.out), s5 = slice(long.out), s7 = slice(flat.out);
     check('Bambu Studio slices the one-plate file', s1.code === 0 && s1.gcodes === 1, JSON.stringify(s1));
     check('Bambu Studio slices all three plates', s2.code === 0 && s2.gcodes === 3, JSON.stringify(s2));
     check('Bambu Studio slices all five plates', s3.code === 0 && s3.gcodes === 5, JSON.stringify(s3));
     check('Bambu Studio slices the plates with long names', s5.code === 0 && s5.gcodes === i5.names.length, JSON.stringify(s5));
+    check('Bambu Studio slices the shelf with its parts laid flat', s7.code === 0 && s7.gcodes === i7.names.length, JSON.stringify(s7));
   }
 } catch (e) {
   console.log('ABORTED:', e.message);

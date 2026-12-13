@@ -183,7 +183,15 @@ try {
   for (const fmt of FORMATS) {
     const r = soma(['export', '--all', '--format', fmt, '--project', proj, '--out', exp]);
     const n = (r.stdout.match(/^exported: /gm) ?? []).length;
-    check(`soma export --all --format ${fmt} ohne Warnung`, r.status === 0 && n >= 19 && !/warning/i.test(r.stdout + r.stderr), `${n} Dateien ${(r.stderr || r.stdout.split('\n').filter((l) => /warning/i.test(l)).join(' ')).slice(-200)}`);
+    // Notes about the print orientation are not mesh problems: only the formats for printing give them, for the tilted
+    // part and for the screw standing on its tip
+    const warns = (r.stdout + r.stderr).split('\n').filter((l) => /warning/i.test(l));
+    const flat = warns.filter((l) => /does not lie flat for printing/.test(l)).map((l) => /'([^']+)'/.exec(l)?.[1]).sort();
+    const others = warns.filter((l) => !/does not lie flat for printing/.test(l));
+    check(`soma export --all --format ${fmt} without mesh warnings`, r.status === 0 && n >= 19 && !others.length, `${n} Dateien ${(r.stderr || others.join(' ')).slice(-200)}`);
+    const wanted = ['3mf', 'amf', 'stl'].includes(fmt) ? ['Moved', 'Screw'] : [];
+    check(`soma export --all --format ${fmt}: notes about lying flat for ${wanted.join(' and ') || 'no part'}`,
+      JSON.stringify(flat) === JSON.stringify(wanted), JSON.stringify(flat));
   }
   const r = spawnSync(PY, ['-c', CHECKS, proj, exp, FORMATS.join(',')], { encoding: 'utf8', env: ENV, windowsHide: true, timeout: 10 * 60 * 1000 });
   const lines = r.stdout.split('\n').filter((l) => l.startsWith('['));

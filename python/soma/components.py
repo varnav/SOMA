@@ -592,7 +592,7 @@ def _run(folder, meta, values):
             raise ComponentError(f"Component {meta['name']!r} has no parameter {', '.join(unknown)}. "
                                  f"Its parameters: {', '.join(known) or 'none'}")
         parts = [dict(name=p["name"], shape=p["shape"], role=p["role"], color=p["color"], group=p["group"],
-                      fastener=p.get("fastener")) for p in registry.REGISTRY]
+                      fastener=p.get("fastener"), print_rotation=p.get("print_rotation")) for p in registry.REGISTRY]
         used = {p["name"]: p["value"] for p in params.PARAMS}
         warnings = [f"Component {meta['name']}: {w}" for w in params.WARNINGS]
         anchors = dict(ANCHORS)
@@ -635,6 +635,8 @@ def _assembly(cq, name, slug, parts, anchors, used):
                 meta = dict(soma_role=p["role"], soma_alpha=p["color"][3], soma_name=p["name"])
                 if p.get("fastener") is not None:
                     meta["soma_fastener"] = p["fastener"]
+                if p.get("print_rotation") is not None:  # in the component's frame, registry takes the instance's turn out
+                    meta["soma_print_rotation"] = p["print_rotation"]
                 asm.add(p["shape"], name=free(p["name"]), color=cq.Color(*p["color"][:3]), metadata=meta)
             elif groups[0] not in done:
                 done.add(groups[0])

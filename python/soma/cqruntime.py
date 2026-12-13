@@ -387,8 +387,9 @@ def _soma_shape(obj):
     raise TypeError(f"add_part expects a cq.Workplane, a cq.Shape, a cq.Assembly or a standard part, not {type(obj).__name__}")
 
 
-def add_part(name, obj, role=None, color=None, group=None, alpha=None):
-    """Registers a part (SOMA). Here: collects it for the assembly `result` and for show_object() of the viewer."""
+def add_part(name, obj, role=None, color=None, group=None, alpha=None, print_rotate=None):
+    """Registers a part (SOMA). Here: collects it for the assembly `result` and for show_object() of the viewer.
+    print_rotate (the part's orientation for printing in SOMA's exports) has no meaning here and is ignored."""
     standard = hasattr(obj, "__soma_shape__")
     role = role or (getattr(obj, "role", "part") if standard else "part")
     if color is None and standard:

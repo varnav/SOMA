@@ -5,6 +5,8 @@ import unicodedata
 
 import cadquery as cq
 
+from . import printpose
+
 REGISTRY = []  # wird pro Build geleert (siehe build.py)
 # Beim Ausfuehren von Animationsdateien (animrun.py): Die Bauteile sind schon bekannt. Importiert eine Animation das Modell
 # (`from model import HINGE_Y`), laeuft model.py ein zweites Mal, add_part() bleibt dann wirkungslos.
@@ -71,7 +73,7 @@ def _unique(name, taken):
     return f"{name} ({i})"
 
 
-def add_part(name, obj, role=None, color=None, group=None, alpha=None):
+def add_part(name, obj, role=None, color=None, group=None, alpha=None, print_rotate=None):
     """Registers a part. Required for every part, otherwise the viewer and the export do not know it.
 
     name   unique name (any characters, in the STEP file it is written as ASCII)
@@ -85,6 +87,10 @@ def add_part(name, obj, role=None, color=None, group=None, alpha=None):
     group  optional, group in the part tree and in the STEP file, nested with "/", e.g. "Housing/Screws"
     alpha  optional opacity above 0 up to 1 (opaque). References are 0.45 if not given: alpha=1 makes an
            opaque reference, e.g. a floor or a logo for an animation that should not be exported
+    print_rotate  optional (rx, ry, rz) in degrees about X, then Y, then Z: how the part lies on the print bed. The
+           model keeps its assembled pose (viewer, STEP, drawings), exports for printing (STL, 3MF, AMF, Bambu Studio)
+           turn the part first. E.g. (0, 90, 0) lays down an upright shelf side that is thin in X. For an assembly:
+           every body of it. The export notes a part that does not lie on its largest flat face, with the fix
     """
     if IGNORE_ADD:
         return
@@ -97,15 +103,16 @@ def add_part(name, obj, role=None, color=None, group=None, alpha=None):
             raise ValueError(f"alpha must be a number above 0 up to 1, not {alpha!r}")
     frame = inspect.currentframe().f_back
     pos = inspect.getframeinfo(frame, context=0).positions  # Startzeile und Endzeile des Aufrufs
-    _add(name, obj, role, color, group, dict(file=frame.f_code.co_filename, line=pos.lineno, end_line=pos.end_lineno), alpha=alpha)
+    _add(name, obj, role, color, group, dict(file=frame.f_code.co_filename, line=pos.lineno, end_line=pos.end_lineno), alpha=alpha,
+         print_rotation=printpose.parse(print_rotate))
 
 
-def _add(name, obj, role, color, group, where, alpha=None):
+def _add(name, obj, role, color, group, where, alpha=None, print_rotation=None):
     """add_part ohne Blick auf den Aufrufer: Der Kompatibilitaetsmodus (cqcompat.py) nennt die Stelle von show_object().
     `alpha` < 1: halbtransparent wie in CQ-editor (options={"alpha": ...}). Unbrauchbare Werte gelten als nicht angegeben."""
     standard_part = hasattr(obj, "__soma_shape__")
     if isinstance(obj, cq.Assembly):
-        _add_assembly(name, obj, role, color, _group_path(group), where, alpha)
+        _add_assembly(name, obj, role, color, _group_path(group), where, alpha, print_rotation)
         return
     if role is None:
         role = getattr(obj, "role", "part") if standard_part else "part"
@@ -121,12 +128,13 @@ def _add(name, obj, role, color, group, where, alpha=None):
         hint = (f" by a part of the component in the group {owner['group']!r}. Choose another name" if owner else
                 " (names must be unique)")
         raise ValueError(f"Part name {name!r} is already taken{hint}")
-    _register(name, to_shape(obj), role, color, groups, where, axis=_axis(obj), fastener=obj if standard_part else None, alpha=alpha)
+    _register(name, to_shape(obj), role, color, groups, where, axis=_axis(obj), fastener=obj if standard_part else None, alpha=alpha,
+              print_rotation=print_rotation)
 
 
-def _add_assembly(name, obj, role, color, groups, where, alpha):
+def _add_assembly(name, obj, role, color, groups, where, alpha, print_rotation=None):
     """An assembly from import_assembly() or component(): every body becomes a part, sub-assemblies become groups.
-    Parts of a component keep their own role and opacity unless add_part gives one."""
+    Parts of a component keep their own role, opacity and print orientation unless add_part gives one."""
     if role is not None and role not in ROLES:
         raise ValueError(f"role must be one of {ROLES}, not {role!r}")
     if not isinstance(name, str) or not name.strip():
@@ -138,8 +146,9 @@ def _add_assembly(name, obj, role, color, groups, where, alpha):
     # Only one body: one part under the given name, without a group of its own. A component always gets its group,
     # the app recognizes the instance by it
     if len(leaves) == 1 and not comp:
-        _, _, o, c, loc, _meta = leaves[0]
-        _register(name, to_shape(o).moved(loc), role or "part", color or (c.toTuple()[:3] if c else None), groups, where, alpha=alpha)
+        _, _, o, c, loc, meta = leaves[0]
+        _register(name, to_shape(o).moved(loc), role or "part", color or (c.toTuple()[:3] if c else None), groups, where, alpha=alpha,
+                  print_rotation=_leaf_print_rotation(print_rotation, meta, loc, False))
         return
     taken = {p["name"] for p in REGISTRY}
     inst = groups + (name,)
@@ -160,7 +169,23 @@ def _add_assembly(name, obj, role, color, groups, where, alpha):
         fastener = meta.get("soma_fastener")
         fastener = fastener.moved(loc) if fastener is not None and hasattr(fastener, "moved") else None
         _register(nm, to_shape(o).moved(loc), leaf_role, color or (c.toTuple()[:3] if c else None), path, where, unique_step=True,
-                  alpha=leaf_alpha, component=info, axis=_axis(fastener) if fastener is not None else None, fastener=fastener)
+                  alpha=leaf_alpha, component=info, axis=_axis(fastener) if fastener is not None else None, fastener=fastener,
+                  print_rotation=_leaf_print_rotation(print_rotation, meta, loc, bool(comp)),
+                  print_frame=printpose.location_rotation(loc) if comp and print_rotation is None else None)
+
+
+def _leaf_print_rotation(given, meta, loc, in_component):
+    """Print orientation of a body of an assembly: the one add_part gives, else the part prints as the component's own
+    model has it: the turn of the instance taken out, then the model's print_rotate (components.py). Bodies of an
+    imported STEP or FreeCAD assembly keep their pose."""
+    if given is not None:
+        return given
+    if not in_component:
+        return None
+    back = printpose.transpose(printpose.location_rotation(loc))
+    own = meta.get("soma_print_rotation")
+    m = printpose.mul(own, back) if own is not None else back
+    return None if printpose.is_identity(m) else m
 
 
 def _axis(obj):
@@ -178,7 +203,8 @@ def _axis(obj):
     return tuple(round(-x / n, 6) + 0.0 for x in d)  # + 0.0: kein "-0.0" in den Metadaten
 
 
-def _register(name, shape, role, color, groups, where, unique_step=False, axis=None, fastener=None, alpha=None, component=None):
+def _register(name, shape, role, color, groups, where, unique_step=False, axis=None, fastener=None, alpha=None, component=None,
+              print_rotation=None, print_frame=None):
     step_name = ascii_name(name)
     if any(p["step_name"] == step_name for p in REGISTRY):
         if not unique_step:
@@ -197,6 +223,10 @@ def _register(name, shape, role, color, groups, where, unique_step=False, axis=N
         fastener=fastener,
         # Instance of a component (components.py): its folder and the group of the instance, for the app
         component=component,
+        # add_part(print_rotate=...): how the part lies on the print bed, a matrix (printpose.py), None for as modeled
+        print_rotation=print_rotation,
+        # A part of a component: the turn from the component's own frame into this model, for notes in its terms
+        print_frame=print_frame,
     ))
 
 

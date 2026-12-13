@@ -9,7 +9,7 @@ The settings come from `print-settings.json` in the project (or `--print-setting
       "filament": "Bambu PLA Basic",                # optional (the default), a filament preset or its short name
       "settings": {"layer_height": 0.2, "wall_loops": 3, "sparse_infill_density": "15%", "sparse_infill_pattern": "gyroid"},
       "objects": {"Lid": {"enable_support": 1, "support_type": "tree(auto)"}},   # per part, overrides "settings"
-      "rotate": [0, 180, 0],                        # degrees about X, Y, Z before the part is put on the bed
+      "rotate": [0, 180, 0],                        # degrees about X, Y, Z for every part, after its print_rotate
       "bed_type": "Textured PEI Plate"              # optional
     }
 
