@@ -43,6 +43,8 @@ PLATE_GAP = 8.0
 EDGE_MARGIN = 15.0
 # Space between Bambu Studio's plates in its scene, a share of the plate size (LOGICAL_PART_PLATE_GAP in its source)
 PLATE_SPACING = 1 / 5
+# Longest automatic plate name: Bambu Studio's plate tabs show only a short name
+PLATE_NAME_MAX = 40
 # Keys of a preset file that are not settings
 _META = {"name", "inherits", "instantiation", "setting_id", "type", "from", "description", "version",
          "is_custom_defined", "filament_id", "base_id", "renamed_from"}
@@ -750,10 +752,32 @@ def _place(items, cfg, project, warnings):
         x, y, row_d = pl
         spots[i] = (k, (x + w / 2, y + d / 2))
         pl[:] = [x + w + PLATE_GAP, y, max(row_d, d)]
-    if len(plates) > 1:
-        warnings.append(f"the {len(prepared)} parts do not fit on one plate: they are on {len(plates)} plates "
-                        "(Bambu Studio shows them side by side, \"Slice all\" slices every plate)")
     return [(n, p, t, spots[i][1], spots[i][0]) for i, (n, p, t, _) in enumerate(prepared)]
+
+
+def plate_names(placed, count):
+    """A name for each of `count` plates from the parts on it, in the order of the model: "Lid", "Lid, Hook" or
+    "Lid, Hook +3" when the names get long, so the user tells the plates apart in Bambu Studio's plate list and the
+    G-code. Only for several plates: one plate stays unnamed, as Bambu Studio leaves it."""
+    if count < 2:
+        return [""] * count
+    names = []
+    for k in range(count):
+        parts = [p[0] for p in placed if p[4] == k]
+        if not parts:
+            names.append("")
+            continue
+        # A first name that is too long alone is cut, leaving room for the count of the others
+        name = parts[0][:PLATE_NAME_MAX - (len(f" +{len(parts) - 1}") if len(parts) > 1 else 0)].rstrip()
+        for i, part in enumerate(parts[1:], start=1):
+            more = len(parts) - i - 1
+            longer = f"{name}, {part}"
+            if len(longer) + (len(f" +{more}") if more else 0) > PLATE_NAME_MAX:
+                name += f" +{len(parts) - i}"
+                break
+            name = longer
+        names.append(name)
+    return names
 
 
 def write_bambu_3mf(path, items, cfg=None, profiles=None, title=None):
@@ -764,6 +788,11 @@ def write_bambu_3mf(path, items, cfg=None, profiles=None, title=None):
     project, warnings = build_project_settings(cfg, profiles)
     placed = _place(items, cfg, project, warnings)
     count = max(p[4] for p in placed) + 1
+    names = plate_names(placed, count)
+    if count > 1:
+        warnings.append(f"the {len(placed)} parts do not fit on one plate: they are on {count} plates "
+                        "(Bambu Studio shows them side by side, \"Slice all\" slices every plate): "
+                        + "; ".join(f"plate {k + 1} \"{n}\"" for k, n in enumerate(names)))
     x0, x1, y0, y1, _ = _bed(project)
     objects = cfg.get("objects") or {}
     title = title or (placed[0][0] if len(placed) == 1 else "SOMA plate")
@@ -822,7 +851,7 @@ def write_bambu_3mf(path, items, cfg=None, profiles=None, title=None):
         f' <build p:UUID="{uid(4)}">\n{"".join(build)} </build>\n</model>\n')
     files["Metadata/model_settings.config"] = (
         '<?xml version="1.0" encoding="UTF-8"?>\n<config>\n' + "".join(meta) + "".join(
-            f' <plate>\n  <metadata key="plater_id" value="{k + 1}"/>\n  <metadata key="plater_name" value=""/>\n'
+            f' <plate>\n  <metadata key="plater_id" value="{k + 1}"/>\n  <metadata key="plater_name" value={quoteattr(names[k])}/>\n'
             '  <metadata key="locked" value="false"/>\n' + "".join(inst[k]) + ' </plate>\n' for k in range(count))
         + '</config>\n')
     files["Metadata/project_settings.config"] = json.dumps(project, indent=4, ensure_ascii=False)
