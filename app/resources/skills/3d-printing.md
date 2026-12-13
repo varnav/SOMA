@@ -55,6 +55,12 @@ Constants at the top of `model.py` (or in `parts/params.py`): `NOZZLE = {{nozzle
 ## Orientation and size
 
 - Largest flat face on the bed. Say which orientation you assume.
+- Model every part in its assembled pose and give it its print orientation separately:
+  `add_part("Left side", side, print_rotate=(0, -90, 0))` (degrees about X, then Y, then Z). The viewer and STEP keep
+  the assembly, exports for printing (STL, 3MF, AMF, the Bambu project) lay the part down that way. Do not build a
+  "print layout" parameter or a second arrangement of the parts for printing. Parts of a component print as the
+  component's own model says. The export warns when a part does not lie on its largest flat face and names the
+  `print_rotate` that puts it there: take it, or say why the part prints another way.
 - Layers are the weak direction (about half the strength). Loads run along the layers, snap hooks and clips lie flat.
 - Parts larger than the build volume: split them (alignment pins or a lap joint), each piece its own `add_part`.
 - One `add_part` per printed body.
@@ -150,14 +156,15 @@ every direction; grid (the Standard preset's) prints faster.
   `soma bambu-settings infill pattern` (or a name, `soma bambu-settings sparse_infill_pattern`) lists the matching
   settings with their meaning, allowed values, range and default. The export warns about unknown names and values
   that are out of range or not one of the choices.
-- `objects` overrides settings for one part (key = part name); `rotate` turns the part before it goes on the bed.
+- `objects` overrides settings for one part (key = part name); `rotate` turns every part (after its own
+  `print_rotate`) before it goes on the bed. Orient parts with `print_rotate` in `model.py`, it also applies to STL.
 - Needs Bambu Studio installed (found automatically; its presets fill in every other setting). Check the warnings
   the command prints. `soma export --all --format 3mf --bambu --plate` puts every part on one plate in one file.
   When they do not fit one plate, it fills as many plates as they need, in the same file, names each plate after its
   parts ("Lid, Hook", or "Lid, Hook +3" when there are many) and lists the names: tell the user how many plates it is
   and what is on each (Bambu Studio's "Slice all" slices every plate). A part larger than the bed gets a plate of its
   own with a warning: Bambu Studio will not slice that plate. Make it fit (a diagonal or upright orientation in the
-  model, `rotate` turns every part) or tell the user it needs splitting. Export the parts one by one (`--plate` left out,
+  model, `print_rotate` turns one part for printing) or tell the user it needs splitting. Export the parts one by one (`--plate` left out,
   or `soma export "Lid" ...`) only when the user wants separate files. Per-part settings go under `objects` in `print-settings.json`, the one file takes them along.
 
 ### Choosing the settings

@@ -24,7 +24,7 @@ The app shows the result in a 3D viewer next to this terminal. Notes and wishes 
 ## Rules for model.py
 
 1. `from soma import add_part, param, import_step, import_assembly`
-2. **Register every part**: `add_part("Name", workplane_or_shape)`. Unregistered geometry is invisible in the viewer and missing from exports.
+2. **Register every part**: `add_part("Name", workplane_or_shape)`. Unregistered geometry is invisible in the viewer and missing from exports. Model parts in their assembled pose; a printed part that lies differently on the bed gets `print_rotate=(rx, ry, rz)` (degrees), which only exports for printing (STL, 3MF, AMF) apply.
 3. Names are unique. Umlauts are fine, they are shown as written.
 4. Group related parts with `group`: `add_part("Screw front", screw, group="Housing/Screws")` (nested with `/`). Groups show up in the part tree of the app and as sub-assemblies in `output/model.step`.
 5. Mark a part the user brought (for example a circuit board) with `role="reference"`: it is shown semi-transparent and skipped by `soma export --all`. Cut clearances around it, but do not export it. Scenery for an animation or a video (a floor, a stand, a logo) is a reference too: give it `alpha=1` and a `color` to make it opaque.
@@ -40,7 +40,7 @@ Run them in this terminal. They work without the app.
 | Command | Purpose |
 |---|---|
 | `soma build` | Runs `model.py`, writes `output/model.step` and the viewer cache. **Run it after every change and read the result.** On errors it prints the file, line and message |
-| `soma export <Part> --format stl` | Exports one part (formats: step, stl, 3mf, amf, brep, iges, obj, vrml, glb, gltf, dxf, svg) |
+| `soma export <Part> --format stl` | Exports one part (formats: step, stl, 3mf, amf, brep, iges, obj, vrml, glb, gltf, dxf, svg). STL, 3MF and AMF lay it down as its `print_rotate` says. `--out` is a folder, or the file itself when it ends in the format's extension (`--out exports/lid.stl`) |
 | `soma export --all --format step` | Exports all parts except references, one file each |
 | `soma export --assembly --format step` | Exports the whole model as one STEP file with groups, names and colors, references under "Reference" |
 | `soma export <Part> --format glb --detail coarse` | Mesh formats (stl, 3mf, amf, obj, glb, gltf) take `--units mm\|cm\|m\|in`, `--up z\|y`, `--detail coarse\|normal\|fine` or `--tolerance <mm>`. Default: glb/gltf in m with Y up (game engines, Blender), the others in mm with Z up |
