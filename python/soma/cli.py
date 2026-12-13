@@ -268,6 +268,22 @@ def cmd_export(args):
     if args.plate and args.assembly:
         print("--plate cannot be combined with --assembly", file=sys.stderr)
         return 2
+    # --out is a folder, or one file when it ends in the format's extension (exports/shelf.3mf)
+    target = Path(args.out or "exports")
+    target = target if target.is_absolute() else root / target
+    out_file = target if target.suffix.lower() == f".{fmt}" else None
+    if out_file is not None and out_file.is_dir():
+        print(f"--out {args.out} is a folder, although it ends in .{fmt}: give another name", file=sys.stderr)
+        return 2
+    if out_file is None and target.is_file():
+        print(f"--out {args.out} is a file: give a folder, or a file name ending in .{fmt}", file=sys.stderr)
+        return 2
+    out_dir = out_file.parent if out_file is not None else target
+    try:
+        out_dir.mkdir(parents=True, exist_ok=True)
+    except OSError as e:
+        print(f"Cannot create the folder {out_dir}: {e.strerror or e}", file=sys.stderr)
+        return 1
     from . import build
     try:
         parts = build.run_model(root)
@@ -275,7 +291,7 @@ def cmd_export(args):
         print(f"Cannot export, the model does not build: {e.message}", file=sys.stderr)
         return 1
     if args.assembly:
-        return _export_assembly(root, parts, root / (args.out or "exports"))
+        return _export_assembly(root, parts, out_dir, out_file)
     if args.all:
         # Referenzen (E34) und Zukaufteile wie Schrauben (E48) gehoeren nicht zu --all, einzeln gehen sie
         chosen = [p for p in parts if p["role"] not in ("reference", "hardware")]
@@ -288,12 +304,14 @@ def cmd_export(args):
             names = ", ".join(repr(p["name"]) for p in parts)
             print(f"Part {args.part!r} not found. Registered: {names}", file=sys.stderr)
             return 1
-    out_dir = root / (args.out or "exports")
-    out_dir.mkdir(parents=True, exist_ok=True)
+    if out_file is not None and not args.plate and len(chosen) > 1:
+        print(f"--out {args.out} names one file, but the {len(chosen)} parts give a file each: give a folder"
+              + (", or add --plate for one 3MF with all parts" if bambu_cfg is not None else ""), file=sys.stderr)
+        return 2
     if args.plate:
         name = build.read_project_json(root).get("name") or root.name
         from . import registry
-        path = out_dir / f"{registry.ascii_name(name)}.3mf"
+        path = out_file or out_dir / f"{registry.ascii_name(name)}.3mf"
         try:
             notes = _export_bambu(chosen, path, bambu_cfg, mesh_opts, title=name)
         except Exception as e:
@@ -304,7 +322,7 @@ def cmd_export(args):
             print(f"warning: {n}")
         return 0
     for p in chosen:
-        path = out_dir / f"{p['step_name']}.{fmt}"
+        path = out_file or out_dir / f"{p['step_name']}.{fmt}"
         try:
             if bambu_cfg is not None:
                 notes = _export_bambu([p], path, bambu_cfg, mesh_opts)
@@ -320,13 +338,13 @@ def cmd_export(args):
     return 0
 
 
-def _export_assembly(root, parts, out_dir):
+def _export_assembly(root, parts, out_dir, out_file=None):
     """The whole model as one STEP file (issue #11): the same assembly as output/model.step with groups, names and
-    colors, references under "Reference". Built fresh from the code, unlike output/model.step from the last build."""
+    colors, references under "Reference". Built fresh from the code, unlike output/model.step from the last build.
+    out_file: the file --out names, else <model name>.step in out_dir."""
     from . import build, registry
     name = build.read_project_json(root).get("name") or root.name
-    path = out_dir / f"{registry.ascii_name(name)}.step"
-    out_dir.mkdir(parents=True, exist_ok=True)
+    path = out_file or out_dir / f"{registry.ascii_name(name)}.step"
     try:
         build.step_assembly(parts, name).export(str(path))
     except Exception as e:
@@ -907,7 +925,8 @@ def main(argv=None):
                    help="the whole model as one STEP file with groups, names and colors, reference parts under "
                         "\"Reference\" (only with --format step)")
     e.add_argument("--format", required=True, help=", ".join(EXPORT_FORMATS))
-    e.add_argument("--out", help="target folder, relative to the project or absolute (default: exports)")
+    e.add_argument("--out", help="target folder, relative to the project or absolute (default: exports), or the file "
+                   "itself when it ends in the format's extension (one part, --plate or --assembly)")
     e.add_argument("--units", choices=["mm", "cm", "m", "in"],
                    help="mesh formats: unit of the file (default: m for glb/gltf, mm otherwise)")
     e.add_argument("--up", choices=["z", "y"],
