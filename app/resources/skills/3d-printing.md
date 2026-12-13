@@ -153,8 +153,9 @@ every direction; grid (the Standard preset's) prints faster.
 - `objects` overrides settings for one part (key = part name); `rotate` turns the part before it goes on the bed.
 - Needs Bambu Studio installed (found automatically; its presets fill in every other setting). Check the warnings
   the command prints. `soma export --all --format 3mf --bambu --plate` puts every part on one plate in one file.
-  When they do not fit one plate, it fills as many plates as they need, in the same file, and says so: tell the user
-  how many plates it is (Bambu Studio's "Slice all" slices every plate). A part larger than the bed gets a plate of its
+  When they do not fit one plate, it fills as many plates as they need, in the same file, names each plate after its
+  parts ("Lid, Hook", or "Lid, Hook +3" when there are many) and lists the names: tell the user how many plates it is
+  and what is on each (Bambu Studio's "Slice all" slices every plate). A part larger than the bed gets a plate of its
   own with a warning: Bambu Studio will not slice that plate. Make it fit (a diagonal or upright orientation in the
   model, `rotate` turns every part) or tell the user it needs splitting. Export the parts one by one (`--plate` left out,
   or `soma export "Lid" ...`) only when the user wants separate files. Per-part settings go under `objects` in `print-settings.json`, the one file takes them along.
