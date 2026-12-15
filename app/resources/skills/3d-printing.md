@@ -207,3 +207,10 @@ Filament (a short name is enough, `"filament": "PETG HF"`):
 
 Plate: `bed_type` "Textured PEI Plate" (the default) works with all of these. The export warns when the filament is not
 made for the chosen plate and names the plates that work.
+
+Clumping detection: with a high-temperature filament (ABS, ASA, PC, PA, PET-CF, PPS and their fiber variants) on a
+printer that probes for it (P2S, H2D, H2S, H2C), the export turns on `enable_wrapping_detection` and the prime tower it
+needs, as Bambu Studio recommends: the printer probes the nozzle every few layers for filament buildup and stops before
+the clump damages the print. The export prints a `note:` line; tell the user, the prime tower costs some filament and
+time. Leave it on. Set `"enable_wrapping_detection": 0` under `settings` only when the user asks. It is not possible
+with `print_sequence` "by object" or spiral vase mode; the export then leaves it off and says so.
