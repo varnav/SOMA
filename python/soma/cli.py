@@ -244,6 +244,24 @@ def _print_shape(p, fmt):
     return printpose.for_print(p), [flat] if flat else []
 
 
+# The name a model has until it is saved under a file name (older models: the German one)
+DEFAULT_MODEL_NAMES = ("New model", "Neues Modell")
+
+
+def _model_name(root, parts):
+    """The model's name for a file that holds all of it: its name in project.json. A model not saved yet still has the
+    default "New model" there, and its working folder is named by its id, so the file is named after its parts then:
+    "Lid", "Lid Hook", "Lid Hook and 3 more"."""
+    from . import build
+    name = " ".join(str(build.read_project_json(root).get("name") or "").split())
+    if name and name not in DEFAULT_MODEL_NAMES:
+        return name
+    names = [p["name"] for p in parts]
+    if not names:
+        return name or root.name
+    return " ".join(names[:2]) + (f" and {len(names) - 2} more" if len(names) > 2 else "")
+
+
 def cmd_export(args):
     root = Path(args.project).resolve()
     fmt = args.format.lower()
@@ -333,7 +351,7 @@ def cmd_export(args):
               + (", or add --plate for one 3MF with all parts" if bambu_cfg is not None else ""), file=sys.stderr)
         return 2
     if args.plate:
-        name = build.read_project_json(root).get("name") or root.name
+        name = _model_name(root, chosen)
         from . import registry
         path = out_file or out_dir / f"{registry.ascii_name(name)}.3mf"
         try:
@@ -343,7 +361,7 @@ def cmd_export(args):
             return 1
         print(f"exported: {path.relative_to(root).as_posix() if path.is_relative_to(root) else path.as_posix()}")
         for n in notes:
-            print(f"warning: {n}")
+            print(n if n.startswith("note: ") else f"warning: {n}")
         return 0
     for p in chosen:
         path = out_file or out_dir / f"{p['step_name']}.{fmt}"
@@ -356,7 +374,7 @@ def cmd_export(args):
             # Im Projekt relativ (so liest es der Agent), ein Ziel ausserhalb (Speicherdialog der App) absolut
             print(f"exported: {path.relative_to(root).as_posix() if path.is_relative_to(root) else path.as_posix()}")
             for n in notes:
-                print(f"warning: {n}")
+                print(n if n.startswith("note: ") else f"warning: {n}")
         except Exception as e:
             print(f"Export of {p['name']!r} as {fmt} failed: {type(e).__name__}: {e}", file=sys.stderr)
             return 1
@@ -368,7 +386,7 @@ def _export_assembly(root, parts, out_dir, out_file=None):
     colors, references under "Reference". Built fresh from the code, unlike output/model.step from the last build.
     out_file: the file --out names, else <model name>.step in out_dir."""
     from . import build, registry
-    name = build.read_project_json(root).get("name") or root.name
+    name = _model_name(root, [p for p in parts if p["role"] != "reference"])
     path = out_file or out_dir / f"{registry.ascii_name(name)}.step"
     try:
         build.step_assembly(parts, name).export(str(path))

@@ -52,6 +52,10 @@ _META = {"name", "inherits", "instantiation", "setting_id", "type", "from", "des
 _PLATE_TEMP = {"Textured PEI Plate": "textured_plate_temp", "Cool Plate": "cool_plate_temp",
                "Engineering Plate": "eng_plate_temp", "High Temp Plate": "hot_plate_temp",
                "Supertack Plate": "supertack_plate_temp", "3D Effect Plate": "effect_plate_temp"}
+# Filament types Bambu Studio counts as high-temperature (resources/info/filament_info.json, "high_temp_filament"):
+# with one of them it recommends clumping detection. Read from the installation when there is one, this copy otherwise.
+HIGH_TEMP_FILAMENTS = ("ABS", "ASA", "ASA-CF", "PC", "PA", "PA-CF", "PA-GF", "PA6-CF", "PET-CF", "PPS", "PPS-CF",
+                       "PPA-CF", "PPA-GF", "ABS-GF", "ASA-AERO")
 # The 3MF core namespace
 _NS = 'xmlns="http://schemas.microsoft.com/3dmanufacturing/core/2015/02"'
 
@@ -543,6 +547,48 @@ def pick_filament(profiles, query, printer, machine):
     return hits[0] if hits else None
 
 
+def high_temp_filaments():
+    """Filament types Bambu Studio treats as high-temperature, from its installation, else the copy above."""
+    inst = find_install()
+    try:
+        data = json.loads((inst["resources"] / "info" / "filament_info.json").read_text(encoding="utf-8"))
+        types = data["high_temp_filament"]
+        if isinstance(types, list) and types:
+            return {str(t).upper() for t in types}
+    except Exception:
+        pass
+    return set(HIGH_TEMP_FILAMENTS)
+
+
+def _on(v):
+    return str((_as_list(v) or ["0"])[0]).lower() in ("1", "true")
+
+
+def clumping_detection(out, machine, cfg, filament_name):
+    """Turns on clumping detection (nozzle probing, `enable_wrapping_detection`) where Bambu Studio recommends it: a
+    high-temperature filament (ABS, ASA, PC, PA ...) on a printer that can probe for it (P2S, H2D, H2S, H2C). Bambu
+    Studio warns when slicing such a file without it. Returns a note for the agent, or None. The agent's own value in
+    "settings" wins; nothing is turned on where Bambu Studio does not allow it (print by object, spiral vase) or
+    without the prime tower it needs."""
+    given = cfg.get("settings") or {}
+    if "enable_wrapping_detection" in given or not machine or not str(machine.get("wrapping_detection_gcode") or "").strip():
+        return None
+    ftype = str((_as_list(out.get("filament_type")) or [""])[0]).upper()
+    if ftype not in high_temp_filaments() or _on(out.get("enable_wrapping_detection")):
+        return None
+    who = filament_name or ftype
+    if str((_as_list(out.get("print_sequence")) or [""])[0]) == "by object" or _on(out.get("spiral_mode")):
+        return (f"Bambu Studio recommends clumping detection for {who}, but it does not work with print by object or "
+                "spiral vase mode: left off")
+    if "enable_prime_tower" in given and not _on(given["enable_prime_tower"]):
+        return (f"Bambu Studio recommends clumping detection for {who}; it needs the prime tower, which the settings turn "
+                "off: left off")
+    out["enable_wrapping_detection"] = _vec("1", out.get("enable_wrapping_detection"))
+    out["enable_prime_tower"] = _vec("1", out.get("enable_prime_tower"))
+    return (f"clumping detection on, as Bambu Studio recommends for {who} (it probes the nozzle every few layers and "
+            "uses the prime tower); \"enable_wrapping_detection\": 0 in print-settings.json turns it off")
+
+
 # --- project_settings.config ---------------------------------------------------------------------------------------
 
 def _vec(v, like):
@@ -642,7 +688,14 @@ def build_project_settings(cfg, profiles=None):
             warnings.append(f"setting {k!r} is not a known Bambu Studio setting (soma bambu-settings {k})")
         out[k] = _vec(v, out.get(k))
         changed[origin.get(k, "process")].append(k)
-    diff = [";".join(changed["process"]), ";".join(changed["filament"]), ";".join(changed["printer"])]
+    # After the agent's settings: print by object or spiral vase there rule it out
+    note = clumping_detection(out, machine, cfg, filament_name)
+    if note:
+        warnings.append(f"note: {note}")
+        if note.startswith("clumping detection on"):
+            changed["process"] += [k for k in ("enable_wrapping_detection", "enable_prime_tower")
+                                   if k not in changed["process"] and (process or {}).get(k) != "1"]
+    diff =[";".join(changed["process"]), ";".join(changed["filament"]), ";".join(changed["printer"])]
     out["different_settings_to_system"] = diff
     return out, warnings
 

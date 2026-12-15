@@ -5,7 +5,8 @@
 // plates named after their parts (one plate stays unnamed). With Bambu Studio installed, its command line slices the
 // files: one G-code per plate. Also the print orientation, add_part(print_rotate=...): exports for printing (3MF, STL)
 // lay the parts flat while STEP keeps the assembled pose, parts of a turned component lie as their own model says, and a
-// part that does not lie flat gets a note with the fix. And --out with a file name. Call: npm run test:bambu.
+// part that does not lie flat gets a note with the fix. And --out with a file name, the file name of a model not saved
+// yet, clumping detection for high-temperature filaments. Call: npm run test:bambu.
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -27,7 +28,7 @@ const modelProject = (name, files) => {
     fs.mkdirSync(path.dirname(path.join(dir, rel)), { recursive: true });
     fs.writeFileSync(path.join(dir, rel), text);
   }
-  fs.writeFileSync(path.join(dir, 'print-settings.json'), JSON.stringify({ printer: 'Bambu Lab P2S 0.4 nozzle', filament: 'Bambu PLA Basic' }));
+  if (!('print-settings.json' in files)) fs.writeFileSync(path.join(dir, 'print-settings.json'), JSON.stringify({ printer: 'Bambu Lab P2S 0.4 nozzle', filament: 'Bambu PLA Basic' }));
   const b = run(['-m', 'soma', 'build', '--project', dir], dir);
   if (b.status !== 0) throw new Error(`build ${name}: ${b.stderr || b.stdout}`);
   return { dir, ...exportIn(dir, ['--all', '--format', '3mf', '--bambu', '--plate']) };
@@ -39,10 +40,18 @@ const exportIn = (dir, args) => {
   const out = rel ? path.resolve(dir, rel) : '';
   return { out, code: e.status, ok: e.status === 0 && !!out && fs.existsSync(out), log: `${e.stdout}\n${e.stderr}` };
 };
-const project = (name, parts) => modelProject(name, {
+const project = (name, parts, more = {}) => modelProject(name, {
   'model.py': 'import cadquery as cq\nfrom soma import add_part\n'
     + parts.map(([n, w, d, h]) => `add_part(${JSON.stringify(n)}, cq.Workplane().box(${w}, ${d}, ${h}))\n`).join(''),
+  ...more,
 });
+// The project settings of a Bambu 3MF (Metadata/project_settings.config)
+const projectSettings = (file) => {
+  const r = run(['-c', 'import json, sys, zipfile; print(zipfile.ZipFile(sys.argv[1]).read("Metadata/project_settings.config").decode())', file]);
+  if (r.status !== 0) throw new Error(r.stderr);
+  return JSON.parse(r.stdout);
+};
+const first = (v) => (Array.isArray(v) ? v[0] : v);
 
 // Reads the 3MF itself: plates with their objects, item places, the printable area. One JSON object on stdout
 const READ = String.raw`
@@ -237,7 +246,44 @@ add_part("Override", b, print_rotate=(90, 0, 0))
   check('--out naming an existing file of another format: a clear message', wrong.code === 2 && /is a file: give a folder, or a file name ending in \.stl/.test(wrong.log)
     && !/Traceback/.test(wrong.log), wrong.log.trim().slice(-300));
 
-  // 9) Bambu Studio slices every plate
+  // 9) The file of all parts is named after the model; a model not saved yet ("New model") after its parts
+  const box = [['Lid', 40, 40, 5], ['Hook', 20, 30, 10], ['Clip', 10, 10, 5], ['Pin', 5, 5, 20]];
+  const unnamed = project('unnamed', box, { '.soma/project.json': JSON.stringify({ name: 'New model' }) });
+  check('A model still called "New model": the 3MF is named after its parts', unnamed.ok
+    && path.basename(unnamed.out) === 'Lid_Hook_and_2_more.3mf', unnamed.log.trim().slice(-300));
+  const shelf = project('shelfname', box.slice(0, 2), { '.soma/project.json': JSON.stringify({ name: 'Wall shelf' }) });
+  check('A named model: the 3MF has its name', shelf.ok && path.basename(shelf.out) === 'Wall_shelf.3mf', shelf.log.trim().slice(-300));
+  const asm = exportIn(unnamed.dir, ['--assembly', '--format', 'step']);
+  check('The STEP of a model still called "New model" is named after its parts too', asm.ok
+    && path.basename(asm.out) === 'Lid_Hook_and_2_more.step', asm.log.trim().slice(-300));
+
+  // 10) Clumping detection: on for a high-temperature filament on a printer that probes for it, as Bambu Studio
+  // recommends; not for PLA, not against the agent's own value, not with print by object
+  let asa = null;
+  if (!studio) console.log('NOTE   Bambu Studio is not installed: clumping detection was not checked');
+  else {
+    const withSettings = (name, ps) => project(name, [['Box', 40, 40, 20]], { 'print-settings.json': JSON.stringify({ printer: 'Bambu Lab P2S 0.4 nozzle', ...ps }) });
+    asa = withSettings('asa', { filament: 'ASA' });
+    const sa = asa.ok ? projectSettings(asa.out) : {};
+    check('ASA on the P2S: clumping detection and prime tower on, the export notes it', asa.ok
+      && first(sa.enable_wrapping_detection) === '1' && first(sa.enable_prime_tower) === '1'
+      && /^note: clumping detection on, as Bambu Studio recommends for Bambu ASA/m.test(asa.log)
+      && sa.different_settings_to_system[0].split(';').includes('enable_wrapping_detection'), asa.log.trim().slice(-400));
+    const pla = withSettings('pla', { filament: 'PLA Basic' });
+    const sp = pla.ok ? projectSettings(pla.out) : {};
+    check('PLA: clumping detection stays off, no note', pla.ok && first(sp.enable_wrapping_detection) === '0' && !/clumping/.test(pla.log),
+      pla.log.trim().slice(-300));
+    const off = withSettings('asaoff', { filament: 'ASA', settings: { enable_wrapping_detection: 0 } });
+    const so = off.ok ? projectSettings(off.out) : {};
+    check('ASA with "enable_wrapping_detection": 0 from the agent: stays off, no note', off.ok
+      && first(so.enable_wrapping_detection) === '0' && !/clumping/.test(off.log), off.log.trim().slice(-300));
+    const byobj = withSettings('asabyobj', { filament: 'ABS', settings: { print_sequence: 'by object' } });
+    const sb = byobj.ok ? projectSettings(byobj.out) : {};
+    check('ABS printed by object: clumping detection stays off, the export says why', byobj.ok
+      && first(sb.enable_wrapping_detection) === '0' && /does not work with print by object/.test(byobj.log), byobj.log.trim().slice(-300));
+  }
+
+  // 11) Bambu Studio slices every plate
   if (!studio) console.log('NOTE   Bambu Studio is not installed: the files were not sliced');
   else {
     const s1 = slice(one1.out), s2 = slice(many.out), s3 = slice(five.out), s5 = slice(long.out), s7 = slice(flat.out);
@@ -246,6 +292,8 @@ add_part("Override", b, print_rotate=(90, 0, 0))
     check('Bambu Studio slices all five plates', s3.code === 0 && s3.gcodes === 5, JSON.stringify(s3));
     check('Bambu Studio slices the plates with long names', s5.code === 0 && s5.gcodes === i5.names.length, JSON.stringify(s5));
     check('Bambu Studio slices the shelf with its parts laid flat', s7.code === 0 && s7.gcodes === i7.names.length, JSON.stringify(s7));
+    const s8 = asa?.ok ? slice(asa.out) : {};
+    check('Bambu Studio slices ASA with clumping detection', s8.code === 0 && s8.gcodes === 1, JSON.stringify(s8));
   }
 } catch (e) {
   console.log('ABORTED:', e.message);
