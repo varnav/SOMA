@@ -77,6 +77,8 @@ _PLATE_TEMP = {"Textured PEI Plate": "textured_plate_temp", "Cool Plate": "cool_
 # with one of them it recommends clumping detection. Read from the installation when there is one, this copy otherwise.
 HIGH_TEMP_FILAMENTS = ("ABS", "ASA", "ASA-CF", "PC", "PA", "PA-CF", "PA-GF", "PA6-CF", "PET-CF", "PPS", "PPS-CF",
                        "PPA-CF", "PPA-GF", "ABS-GF", "ASA-AERO")
+# Settings the infill check reads for each part (infill.py)
+INFILL_KEYS = ("sparse_infill_pattern", "sparse_infill_density", "wall_loops")
 # The 3MF core namespace
 _NS = 'xmlns="http://schemas.microsoft.com/3dmanufacturing/core/2015/02"'
 
@@ -150,6 +152,9 @@ def describe(key):
         lines.append(f"  values: {', '.join(d['values'])}")
     if d.get("tooltip"):
         lines.append("  " + " ".join(d["tooltip"].split()))
+    if key == "sparse_infill_pattern":  # what each pattern is good for, not only its name
+        from . import infill
+        lines.append(infill.guide())
     return "\n".join(lines)
 
 
@@ -1084,7 +1089,7 @@ def write_bambu_3mf(path, items, cfg=None, profiles=None, title=None, info=None)
     inst = [[] for _ in range(count)]  # the instances of each plate
     fil_names = _as_list(project.get("filament_settings_id")) or [DEFAULT_FILAMENT]
     n_fil, used = len(fil_names), set()  # the filaments, and those a part prints with
-    filament_of = {}
+    filament_of, infill_of = {}, []
     for n, (name, pos, tri, (px, py), plate) in enumerate(placed, start=1):
         # The 3MF places items in Bambu Studio's scene, where every plate has its own spot
         ox, oy = plate_origin(plate, count, x1 - x0, y1 - y0)
@@ -1118,6 +1123,9 @@ def write_bambu_3mf(path, items, cfg=None, profiles=None, title=None, info=None)
             fil = 1
         used.add(fil)
         filament_of[name] = fil_names[fil - 1]
+        # The part's infill as it will print: its own settings over the project's
+        infill_of.append((name, {k: obj_cfg.get(k, project.get(k)) for k in INFILL_KEYS}
+                          | {"filament": fil_names[fil - 1], "process": project.get("print_settings_id")}))
         for k, v in obj_cfg.items():
             bad = check_value(k, v)
             if bad:
@@ -1139,6 +1147,8 @@ def write_bambu_3mf(path, items, cfg=None, profiles=None, title=None, info=None)
     unknown = [k for k in objects if k not in {p[0] for p in placed} | {p[0].replace(" ", "_") for p in placed}]
     if unknown and len(placed) > 1:
         warnings.append(f"\"objects\" in the settings names no part in this file: {', '.join(unknown)}")
+    from . import infill
+    warnings += infill.check(infill_of)
     idle = [f"{i} ({fil_names[i - 1]})" for i in range(1, n_fil + 1) if i not in used]
     if idle and len(placed) > 1:
         warnings.append(f"no part prints with filament {', '.join(idle)}: give parts \"filament\": <number> under \"objects\"")
