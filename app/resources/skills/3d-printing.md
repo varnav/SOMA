@@ -150,7 +150,13 @@ every direction; grid (the Standard preset's) prints faster.
 
 - `printer`, `filament`, `process` are optional Bambu Studio preset names; short names are looked up for the
   printer (`"PETG HF"`, `"High Quality"`). Without `printer` the one selected in Bambu Studio is used, without
-  `filament` Bambu PLA Basic, without `process` the Standard preset for the layer height (0.20 mm without one).
+  `filament` Bambu PLA Basic, without `process` the Standard preset for the layer height (without one, half the
+  nozzle: 0.20 mm on 0.4, 0.30 mm on 0.6).
+- `nozzle` (0.2, 0.4, 0.6, 0.8) is optional. Without it the export keeps the printer's nozzle, except where the
+  filament needs another: fiber-filled engineering filaments (PAHT-CF, PA6-CF, PA6-GF, PPA-CF, PPA-GF, PPS-CF,
+  PET-CF) get the 0.6 mm nozzle, as Bambu recommends, and a filament without a preset for the nozzle gets the next one
+  it has (TPU 85A: 0.6 mm). The export then prints a warning: tell the user to fit that nozzle (hardened steel for
+  fiber) before printing. Set `nozzle` only when the user says which nozzle they have.
 - `settings` uses Bambu Studio's own names (see "Choosing the settings" below for which ones to use and when).
   Numbers, `"25%"` and 0/1 are all fine. Do not guess names or values:
   `soma bambu-settings infill pattern` (or a name, `soma bambu-settings sparse_infill_pattern`) lists the matching
@@ -158,6 +164,15 @@ every direction; grid (the Standard preset's) prints faster.
   that are out of range or not one of the choices.
 - `objects` overrides settings for one part (key = part name); `rotate` turns every part (after its own
   `print_rotate`) before it goes on the bed. Orient parts with `print_rotate` in `model.py`, it also applies to STL.
+- Several filaments (colours from the AMS, or a second material): `"filament": ["PLA Basic", "PLA Matte"]` lists
+  filament 1, 2, ..., `"filament_color": ["#FFFFFF", "#000000"]` their colours (without it Bambu Studio's colours), and
+  a part prints with filament n by `"filament": n` under `objects` (default 1). Every filament needs a preset for the
+  printer and nozzle, filament 1 chooses the nozzle. A part has one filament, so a second colour must be a part of its
+  own in `model.py` (lettering, an inlay, a stripe as separate bodies). Each change of filament costs time and purged
+  filament on every layer where both print: only do this when the user wants it. A setting Bambu Studio keeps per
+  filament (temperatures) applies to all of them, or give one value per filament (`"nozzle_temperature": [220, 250]`).
+  Never add a filament by editing the 3MF: the export writes every per-filament setting, a hand-added filament with one
+  list too short crashes Bambu Studio.
 - Needs Bambu Studio installed (found automatically; its presets fill in every other setting). Check the warnings
   the command prints. `soma export --all --format 3mf --bambu --plate` puts every part on one plate in one file.
   When they do not fit one plate, it fills as many plates as they need, in the same file, names each plate after its
@@ -203,7 +218,7 @@ Filament (a short name is enough, `"filament": "PETG HF"`):
 | Bambu PETG HF | Tougher, warm places (to about 70 °C), moisture, light outdoor use | Sticks hard to textured PEI (glue stick as release helps), never the Cool Plate |
 | Bambu ASA | Outdoor, UV, heat to about 95 °C | Needs an enclosed printer (P1S, P2S, X1, H2D, not the A1). Warps: brim, rounded corners |
 | Bambu TPU for AMS | Flexible parts (grips, bumpers, seals) | Works from the AMS. Other TPU must run from the external spool: tell the user |
-| Carbon or glass fiber (PLA-CF, PETG-CF, PA-CF ...) | Stiff, light, matte | Needs a hardened steel nozzle: ask the user before you choose one |
+| Carbon or glass fiber (PLA-CF, PETG-CF, PA-CF ...) | Stiff, light, matte | Needs a hardened steel nozzle: ask the user before you choose one. PA, PPA and PET with fiber print with the 0.6 mm nozzle (the export picks it) |
 
 Plate: `bed_type` "Textured PEI Plate" (the default) works with all of these. The export warns when the filament is not
 made for the chosen plate and names the plates that work.

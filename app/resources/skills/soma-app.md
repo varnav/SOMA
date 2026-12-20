@@ -333,8 +333,9 @@ The first look at an older version of a large model can take a few minutes: SOMA
 The viewer shows that it is loading, **Cancel** or Esc stops it. Versions the agent built and committed in this session
 open at once.
 
-A model is a single `.soma` file with code, results and the whole history. The first Save asks where to put it,
-after that Ctrl S saves to the same file. Copy or send the file like any other document. Double-clicking a `.soma`
+A model is a single `.soma` file with code, results and the whole history. The first Save asks where to put it and
+suggests a name from the model: the first line of the description at the top of `model.py` ("Phone stand"), or else
+the names of its parts ("Body and Lid"). After that Ctrl S saves to the same file. Copy or send the file like any other document. Double-clicking a `.soma`
 file opens it in a SOMA window of its own (after installing with the installer on Windows or macOS; the portable ZIP on
 Windows and the Linux packages do not register it). A model can be open in one window at a time.
 
