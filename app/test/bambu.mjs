@@ -8,7 +8,8 @@
 // part that does not lie flat gets a note with the fix. And --out with a file name, the file name of a model not saved
 // yet, clumping detection for high-temperature filaments, the nozzle for the filament, several filaments with a filament
 // per part, and the note for parts whose filaments bind and wear on each other (PAHT-CF on PAHT-CF) with
-// soma.fit_clearance. Call: npm run test:bambu.
+// soma.fit_clearance, and the infill check (a pattern or density that does not fit the part) with the pattern table of
+// soma bambu-settings. Call: npm run test:bambu.
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -382,7 +383,46 @@ add_part("Override", b, print_rotate=(90, 0, 0))
   check('PAHT-CF plates that only rest flush on each other: no note about rubbing', flush.ok && !/run close together/.test(flush.log),
     flush.log.trim().slice(-400));
 
-  // 13) Bambu Studio slices every plate
+  // 13) Infill: a pattern or density that does not fit the part gets a note, parts with the same problem share one,
+  // the presets' own infill gets none; soma bambu-settings sparse_infill_pattern shows what each pattern is for
+  const inf = project('infill', [['Plain', 30, 30, 10], ['Bracket', 30, 30, 10], ['Dense', 30, 30, 10], ['Bumper', 30, 30, 10]], {
+    'print-settings.json': JSON.stringify({
+      printer: 'Bambu Lab P2S 0.4 nozzle', filament: ['PLA Basic', 'TPU for AMS'],
+      objects: {
+        Bracket: { sparse_infill_pattern: 'lightning', wall_loops: 6 },
+        Dense: { sparse_infill_pattern: 'grid', sparse_infill_density: '70%' },
+        Bumper: { filament: 2, sparse_infill_pattern: 'grid' },
+      },
+    }),
+  });
+  const infLines = inf.log.split('\n').filter((l) => l.startsWith('note: infill of'));
+  check('Infill: lightning on a 6-wall part, grid at 70 %, TPU on grid each get a note, the plain part none', inf.ok
+    && infLines.some((l) => /^note: infill of Bracket: Lightning infill adds next to no strength.*6 walls/.test(l))
+    && infLines.some((l) => /^note: infill of Dense: Grid lines cross within each layer, and at 70 %/.test(l))
+    && infLines.some((l) => /^note: infill of Dense: 70 % infill: strength grows slowly/.test(l))
+    && infLines.some((l) => /^note: infill of Bumper: TPU with Grid infill/.test(l))
+    && !infLines.some((l) => /Plain/.test(l)), infLines.join('\n') || inf.log.trim().slice(-400));
+  const infAll = project('infillall', [['A', 30, 30, 10], ['B', 30, 30, 10]], {
+    'print-settings.json': JSON.stringify({ printer: 'Bambu Lab P2S 0.4 nozzle', settings: { sparse_infill_pattern: 'grid', sparse_infill_density: '45%' } }),
+  });
+  check('Infill: the same problem in every part is one note for all parts', infAll.ok
+    && (infAll.log.match(/^note: infill of all parts: Grid lines cross/gm) || []).length === 1, infAll.log.trim().slice(-400));
+  const infOk = project('infillok', [['A', 30, 30, 10]], {
+    'print-settings.json': JSON.stringify({ printer: 'Bambu Lab P2S 0.4 nozzle', settings: { wall_loops: 3, sparse_infill_pattern: 'gyroid' } }),
+  });
+  const infAvoid = project('infillavoid', [['A', 30, 30, 10]], {
+    'print-settings.json': JSON.stringify({ printer: 'Bambu Lab P2S 0.4 nozzle', settings: { sparse_infill_pattern: 'supportcubic' } }),
+  });
+  check('Infill: a pattern to avoid gets a note with what to take instead, at the presets\' walls and density', infAvoid.ok
+    && /^note: infill of A: Support Cubic is a pattern to avoid \(Lightning holds up the top/m.test(infAvoid.log), infAvoid.log.trim().slice(-300));
+  check('Infill: the skill\'s default (3 walls, gyroid, 15 %) gets no note', infOk.ok && !/note: infill/.test(infOk.log), infOk.log.trim().slice(-300));
+  const look = run(['-m', 'soma', 'bambu-settings', 'sparse_infill_pattern']);
+  check('soma bambu-settings sparse_infill_pattern lists what each pattern is for', look.status === 0
+    && /lightning: Lightning; .*only holds up the top surfaces/.test(look.stdout) && /gyroid: Gyroid; high \/ high/.test(look.stdout)
+    && /Density: 10-20 %/.test(look.stdout) && look.stdout.indexOf('Recommended:') < look.stdout.indexOf('Niche:')
+    && look.stdout.indexOf('Niche:') < look.stdout.indexOf('Avoid:') && /line: Line; .*avoid: weak in every direction/.test(look.stdout), look.stdout.slice(-400));
+
+  // 14) Bambu Studio slices every plate
   if (!studio) console.log('NOTE   Bambu Studio is not installed: the files were not sliced');
   else {
     const s1 = slice(one1.out), s2 = slice(many.out), s3 = slice(five.out), s5 = slice(long.out), s7 = slice(flat.out);

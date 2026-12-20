@@ -166,10 +166,28 @@ change only what the part needs:
 }
 ```
 
-Infill: the presets' 15 % is right for most parts, about 10 % for display pieces that carry no load. For strength
-add walls before infill: the outer shell carries most of the load. Bambu's Strength preset (6 walls, 25 %) is as far
-as it is worth going; strength grows much more slowly than weight and print time beyond that. Gyroid is strong in
-every direction; grid (the Standard preset's) prints faster.
+Infill (`sparse_infill_pattern`, `sparse_infill_density`): walls before infill, the outer shell carries most of the
+load. Choose the pattern and density for what the part does:
+
+| The part is ... | Pattern | Density |
+|---|---|---|
+| On display, no load | `lightning` (only holds up the top), or `adaptivecubic` | 5-10 % |
+| A normal functional part | `gyroid` (with 3 walls, the default above), or `grid` (the presets', faster) | 15 % |
+| Under load (brackets, hooks, mounts) | `gyroid` or `cubic`, and more `wall_loops` first (Bambu's Strength preset: 6 walls, 25 %) | 20-40 % |
+| Pressed or hit (feet, clamps, handles) | `gyroid` or `cubic`, not `grid` (its crossings) | 40-60 % |
+| Loaded only in the layer plane (flat plates) | `triangles` or `grid` | 15-30 % |
+| Large and bulky | `adaptivecubic` (dense near the surface, sparse inside) | 10-15 % |
+| TPU | `gyroid` (or `concentric`); the density sets the softness | 5-20 % soft, more for stiffer |
+
+- Above about 60 % strength hardly grows: add walls instead. Small parts come out solid by themselves.
+- Screw holes and heat-set inserts get their strength from walls (they follow the hole), not from infill.
+- Do not use Line, Aligned Rectilinear, Support Cubic (Lightning does it better), 3D Honeycomb, Locked Zag, Hilbert
+  Curve, Archimedean Chords or Octagram Spiral: another pattern does their job better. Honeycomb (twice the print
+  time), Concentric, Cross Zag and 2D Lattice only for their one job. Lightning and Concentric add no strength.
+- `soma bambu-settings sparse_infill_pattern` lists every pattern with its strength, time and use. The export writes a
+  `note: infill of ...` when a part's pattern or density does not fit it: a pattern to avoid, a weak pattern on a part set up for strength,
+  grid or triangles at 40 % and more (the nozzle hits the crossings), more than 60 %, a stiff pattern for TPU. Change
+  the setting, or tell the user why it is meant that way.
 
 - `printer`, `filament`, `process` are optional Bambu Studio preset names; short names are looked up for the
   printer (`"PETG HF"`, `"High Quality"`). Without `printer` the one selected in Bambu Studio is used, without
