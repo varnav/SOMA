@@ -6,7 +6,7 @@ order: 10
 category: Manufacturing
 default: on-demand
 when: the parts will be 3D printed on a filament printer (FDM)
-topics: Printer and material; Walls and small features; Overhangs and bridges; Orientation and build volume; Clearances and fits; Screws and threads; Checks and export
+topics: Printer and material; Walls and small features; Overhangs and bridges; Orientation and build volume; Clearances and fits; Parts that move on each other; Screws and threads; Checks and export
 var material: PLA | | Material | PLA, PETG, ABS, ASA, TPU
 var nozzle: 0.4 | mm | Nozzle | 0.1..1.2
 var layer: 0.2 | mm | Layer height | 0.04..0.8
@@ -75,10 +75,33 @@ round the corners of large flat parts. TPU: flexible, thicker walls, no press fi
 - Sliding or turning: {{clearance}} mm per side. Loose: add 0.1 mm. Press fit: 0.1 mm or less, suggest a test print.
 - Printed holes come out 0.1 to 0.2 mm small: model screw holes 0.2 mm larger than the nominal clearance hole.
 - Mating faces never touch with zero gap.
+- The clearance depends on the filaments of both parts: `from soma import fit_clearance`, then
+  `fit_clearance("sliding", "PETG")`, `fit_clearance("thread", "PAHT-CF", mate="PAHT-CF", nozzle=0.6)` (mm per side;
+  fits "press", "sliding", "loose", "thread"). Use it for the clearance constants when the filament is not PLA.
+
+## Parts that move on each other
+
+Threads, pins in bores, hinges and slides wear where they run, and some filaments wear badly on themselves:
+
+- **Fiber-filled nylon on itself** (PAHT-CF, PA6-CF, PA6-GF, PPA-CF on the same): binds, squeaks and seizes. Nylon
+  sticks to nylon, the fiber ends in both faces abrade each other, and the black dust stays in the gap. Avoid it on
+  faces that move: make one of the two parts in PETG or PLA (the fiber part wears it slowly, fine for occasional
+  use), or use metal (heat-set insert, steel screw or pin, bronze bushing, bearing) for frequent motion. If both
+  must be the same: `fit_clearance` (0.40 mm radial for a thread, 0.50 mm per side for sliding with the 0.6 mm
+  nozzle), threads M10 and up with pitch 2 mm or more and a trapezoid or flattened profile, chamfered thread starts.
+- Other fiber-filled filaments on each other, and unfilled nylon on nylon: a little more clearance (`fit_clearance`).
+- Fixed joints (press fits, faces that only rest on each other, parts screwed down once) are fine in any pairing.
+
+Tell the user, for such a pair: break the fit in (in and out a few times), blow the dust out, then grease it (PTFE or
+silicone grease); anneal both mating parts together or neither, and check the fit afterwards (annealing changes size);
+print a short test piece of the mating features first when the fit matters. Background and sources:
+docs/printed-fits-fiber-nylon.md in the SOMA repository.
 
 ## Screws and threads
 
-- No printed metric threads below M6: heat-set inserts or self-tapping screws.
+- No printed metric threads below M6 (M10 with the 0.6 mm nozzle): heat-set inserts or self-tapping screws.
+- Two printed threads: the outer one 2 × `fit_clearance("thread", ...)` smaller in diameter than the inner one, coarse
+  pitch, chamfered starts. See "Parts that move on each other" for the filament pairing.
 - Heat-set inserts (short ones), hole Ø: M2 3.2, M2.5 3.6, M3 4.0, M4 5.6, M5 6.4 mm, depth insert length + 1 mm.
   Makers differ: note your assumption in `NOTES.md`.
 - Self-tapping screws for plastic (about 3 mm): hole Ø 2.5 mm.
@@ -218,7 +241,7 @@ Filament (a short name is enough, `"filament": "PETG HF"`):
 | Bambu PETG HF | Tougher, warm places (to about 70 °C), moisture, light outdoor use | Sticks hard to textured PEI (glue stick as release helps), never the Cool Plate |
 | Bambu ASA | Outdoor, UV, heat to about 95 °C | Needs an enclosed printer (P1S, P2S, X1, H2D, not the A1). Warps: brim, rounded corners |
 | Bambu TPU for AMS | Flexible parts (grips, bumpers, seals) | Works from the AMS. Other TPU must run from the external spool: tell the user |
-| Carbon or glass fiber (PLA-CF, PETG-CF, PA-CF ...) | Stiff, light, matte | Needs a hardened steel nozzle: ask the user before you choose one. PA, PPA and PET with fiber print with the 0.6 mm nozzle (the export picks it) |
+| Carbon or glass fiber (PLA-CF, PETG-CF, PA-CF ...) | Stiff, light, matte | Needs a hardened steel nozzle: ask the user before you choose one. PA, PPA and PET with fiber print with the 0.6 mm nozzle (the export picks it). Fiber nylon on itself binds where parts move: see "Parts that move on each other" |
 
 Plate: `bed_type` "Textured PEI Plate" (the default) works with all of these. The export warns when the filament is not
 made for the chosen plate and names the plates that work.
@@ -229,3 +252,8 @@ needs, as Bambu Studio recommends: the printer probes the nozzle every few layer
 the clump damages the print. The export prints a `note:` line; tell the user, the prime tower costs some filament and
 time. Leave it on. Set `"enable_wrapping_detection": 0` under `settings` only when the user asks. It is not possible
 with `print_sequence` "by object" or spiral vase mode; the export then leaves it off and says so.
+
+Parts that rub: when two parts in the file print in filaments that wear on each other (PAHT-CF on PAHT-CF above all)
+and come within 1 mm of each other in the model, the export names them with the smallest gap and what the pair needs.
+A `note:` when the gap is fine for a thread, a warning when the faces overlap or the gap is too small even for one.
+Fix the clearance or the pairing (see "Parts that move on each other"), or tell the user why the faces do not move.

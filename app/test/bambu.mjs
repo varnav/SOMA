@@ -7,7 +7,8 @@
 // lay the parts flat while STEP keeps the assembled pose, parts of a turned component lie as their own model says, and a
 // part that does not lie flat gets a note with the fix. And --out with a file name, the file name of a model not saved
 // yet, clumping detection for high-temperature filaments, the nozzle for the filament, several filaments with a filament
-// per part. Call: npm run test:bambu.
+// per part, and the note for parts whose filaments bind and wear on each other (PAHT-CF on PAHT-CF) with
+// soma.fit_clearance. Call: npm run test:bambu.
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -345,7 +346,43 @@ add_part("Override", b, print_rotate=(90, 0, 0))
   check('"filament": []: a clear message', badfil.code === 2 && /"filament" must be a name or a list of names/.test(badfil.log)
     && !/Traceback/.test(badfil.log), badfil.log.trim().slice(-300));
 
-  // 12) Bambu Studio slices every plate
+  // 12) Parts that rub on each other: fiber-filled nylon on itself gets a note with the clearance it needs, a warning
+  // when the gap is too small even for a thread; other pairs and parts far apart get nothing. And fit_clearance itself
+  const fc = run(['-c', 'from soma import fit_clearance as f; import json; r = [f("thread", "PAHT-CF", nozzle=0.6), '
+    + 'f("sliding", "PAHT-CF", nozzle=0.6), f("sliding", "PAHT-CF", mate="Bambu PETG HF", nozzle=0.6), f(), f("sliding", "PETG"), '
+    + 'f("thread", "PA6-CF", nozzle=0.6), f("sliding", "Bambu PLA Basic @BBL P2S 0.4 nozzle")]\n'
+    + 'try:\n    f("snug")\nexcept ValueError as e:\n    r.append(str(e))\nprint(json.dumps(r))']);
+  check('fit_clearance: PAHT-CF on itself 0.40 (thread) and 0.50 (sliding) on 0.6, with PETG 0.45, PLA 0.30, PETG 0.40, PA6-CF 0.45, unknown fit refused',
+    fc.status === 0 && JSON.stringify(JSON.parse(fc.stdout).slice(0, 7)) === '[0.4,0.5,0.45,0.3,0.4,0.45,0.3]'
+    && /fit 'snug' is not one of/.test(fc.stdout), `${fc.stdout}${fc.stderr}`.trim().slice(-300));
+  const rub = (name, gap, ps, apart = 0) => modelProject(name, {
+    'model.py': 'import cadquery as cq\nfrom soma import add_part\n'
+      + `add_part("Bushing", cq.Workplane().circle(12).circle(${5 + gap}).extrude(20))\n`
+      + `add_part("Pin", cq.Workplane().circle(5).extrude(30).translate((${apart}, 0, -5)))\n`,
+    'print-settings.json': JSON.stringify({ printer: 'Bambu Lab P2S 0.6 nozzle', ...ps }),
+  });
+  const tight = rub('rubtight', 0.15, { filament: 'PAHT-CF' });
+  check('PAHT-CF pin in a PAHT-CF bushing with 0.15 mm: a warning with the gap, the clearances and the advice', tight.ok
+    && /^warning: 'Bushing' and 'Pin' both print in \S*\s*PAHT-CF and run close together: gaps down to 0\.1\d mm .*0\.50 mm per side.*0\.40 mm radial for a thread.*metal insert.*Too tight for any moving fit\.$/m.test(tight.log),
+  tight.log.trim().slice(-600));
+  const loose = rub('rubloose', 0.55, { filament: 'PAHT-CF' });
+  check('The same with 0.55 mm: a note, not a warning', loose.ok
+    && /^note: 'Bushing' and 'Pin' both print in .*gaps down to 0\.5\d mm/m.test(loose.log) && !/Too tight/.test(loose.log), loose.log.trim().slice(-500));
+  const rubMixed = rub('rubmixed', 0.15, { filament: ['PAHT-CF', 'PETG HF'], objects: { Bushing: { filament: 2 } } });
+  check('PAHT-CF pin in a PETG bushing: no note about rubbing', rubMixed.ok && !/run close together/.test(rubMixed.log), rubMixed.log.trim().slice(-400));
+  const rubPla = rub('rubpla', 0.15, { filament: 'PLA Basic' });
+  check('PLA on PLA: no note about rubbing', rubPla.ok && !/run close together/.test(rubPla.log), rubPla.log.trim().slice(-400));
+  const apart = rub('rubapart', 0.15, { filament: 'PAHT-CF' }, 50);
+  check('PAHT-CF parts far apart: no note about rubbing', apart.ok && !/run close together/.test(apart.log), apart.log.trim().slice(-400));
+  const flush = modelProject('rubflush', {
+    'model.py': 'import cadquery as cq\nfrom soma import add_part\nadd_part("Plate A", cq.Workplane().box(40, 40, 5))\n'
+      + 'add_part("Plate B", cq.Workplane().box(40, 40, 5).translate((0, 0, 5)))\n',
+    'print-settings.json': JSON.stringify({ printer: 'Bambu Lab P2S 0.6 nozzle', filament: 'PAHT-CF' }),
+  });
+  check('PAHT-CF plates that only rest flush on each other: no note about rubbing', flush.ok && !/run close together/.test(flush.log),
+    flush.log.trim().slice(-400));
+
+  // 13) Bambu Studio slices every plate
   if (!studio) console.log('NOTE   Bambu Studio is not installed: the files were not sliced');
   else {
     const s1 = slice(one1.out), s2 = slice(many.out), s3 = slice(five.out), s5 = slice(long.out), s7 = slice(flat.out);
