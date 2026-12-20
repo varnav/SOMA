@@ -1060,10 +1060,11 @@ def plate_names(placed, count):
     return names
 
 
-def write_bambu_3mf(path, items, cfg=None, profiles=None, title=None):
+def write_bambu_3mf(path, items, cfg=None, profiles=None, title=None, info=None):
     """Writes a Bambu Studio project: items is a list of (name, bodies), each part standing on the bed (rotated as
     asked), on one plate or, when they do not fit, on as many plates as they need, with the project settings and the
-    per-object settings from cfg (see the module docstring). Returns warnings."""
+    per-object settings from cfg (see the module docstring). Returns warnings. info, a dict, receives what the file
+    ended up with: "nozzle" (mm) and "filament_of" (part name -> its filament preset, or the name given)."""
     cfg = cfg or {}
     project, warnings = build_project_settings(cfg, profiles)
     placed = _place(items, cfg, project, warnings)
@@ -1083,6 +1084,7 @@ def write_bambu_3mf(path, items, cfg=None, profiles=None, title=None):
     inst = [[] for _ in range(count)]  # the instances of each plate
     fil_names = _as_list(project.get("filament_settings_id")) or [DEFAULT_FILAMENT]
     n_fil, used = len(fil_names), set()  # the filaments, and those a part prints with
+    filament_of = {}
     for n, (name, pos, tri, (px, py), plate) in enumerate(placed, start=1):
         # The 3MF places items in Bambu Studio's scene, where every plate has its own spot
         ox, oy = plate_origin(plate, count, x1 - x0, y1 - y0)
@@ -1115,6 +1117,7 @@ def write_bambu_3mf(path, items, cfg=None, profiles=None, title=None):
                             "using filament 1")
             fil = 1
         used.add(fil)
+        filament_of[name] = fil_names[fil - 1]
         for k, v in obj_cfg.items():
             bad = check_value(k, v)
             if bad:
@@ -1172,6 +1175,13 @@ def write_bambu_3mf(path, items, cfg=None, profiles=None, title=None):
         + "".join(f' <Relationship Target="/3D/Objects/object_{n}.model" Id="rel-{n}" '
                  'Type="http://schemas.microsoft.com/3dmanufacturing/2013/01/3dmodel"/>\n' for n in range(1, len(placed) + 1))
         + '</Relationships>')
+    if info is not None:
+        nz = str((_as_list(project.get("nozzle_diameter")) or [""])[0])
+        try:
+            info["nozzle"] = float(nz)
+        except ValueError:
+            info["nozzle"] = float(_nozzle_suffix(str(project.get("printer_settings_id") or "")))
+        info["filament_of"] = filament_of
     with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED) as z:
         for fname in ("[Content_Types].xml", "_rels/.rels", "3D/3dmodel.model", "3D/_rels/3dmodel.model.rels"):
             z.writestr(fname, files.pop(fname))

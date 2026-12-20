@@ -222,7 +222,14 @@ def _export_bambu(parts, path, cfg, mesh_opts, title=None):
             raise RuntimeError(f"The part {p['name']!r} could not be meshed (no faces with triangles)")
         notes += meshexport.problems(bodies)
         items.append((p["name"], bodies))
-    return notes + bambu.write_bambu_3mf(path, items, cfg, title=title)
+    info = {}
+    notes += bambu.write_bambu_3mf(path, items, cfg, title=title, info=info)
+    # Parts whose filaments bind and wear on each other where they run together (PAHT-CF on PAHT-CF): checked in
+    # the assembled pose, after the meshes for the file, as the finer mesh of the check stays on the shapes
+    if len(parts) > 1:
+        from . import printfit
+        notes += printfit.rubbing_notes(parts, info.get("filament_of") or {}, info.get("nozzle") or 0.4)
+    return notes
 
 
 def _settings_rotation(cfg):
