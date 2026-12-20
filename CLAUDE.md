@@ -30,6 +30,7 @@ Details in `app/README.md`.
 **`python/soma/`** helper library and CLI
 - API: `add_part` (with `group=`, `role=`, `print_rotate=`: the orientation for printing, `printpose.py`, applied by STL, 3MF, AMF and Bambu exports, with a note when a part does not lie flat), `param` (`params.py`, E74), `import_step`, `import_assembly` (STEP files without an assembly via `stepimport.py`, FreeCAD files `.FCStd` without FreeCAD via `fcstd.py`: the stored BREP shapes of the visible objects, also for the viewer and `soma fcstd info|convert`), `component`, `anchor`, `place` (`components.py`: other SOMA models in `components/`, linked or copied, run in their own folder with their own modules and parameters, placed by named anchors, discussion #21; the anchor math is shared with `cqruntime.py`), standard parts in `fasteners.py` (dimension tables from bd_warehouse in `data/fasteners/`). Plain CadQuery scripts (E100): compatibility mode for `show_object`, `ocp_vscode` and `result` in `cqcompat.py`.
 - Build output: `build.py` writes STEP, the viewer's GLB and `model.map.json`; large models are meshed in worker processes (`parmesh.py`, issue #16), with a mesh tolerance per part (`mesh_tolerances`).
+- Printed fits: `printfit.py` (`fit_clearance` by filament pair, the export's check for parts that rub on each other, background in `docs/printed-fits-fiber-nylon.md`).
 - Bambu Studio projects: `bambu.py` (`soma export --bambu [--plate]`, settings from `print-settings.json`; finds the Bambu Studio install, resolves its presets and lets its command line complete the config; parts on one plate, or on as many as they need in Bambu Studio's grid of plates).
 - Mesh exports (3MF, AMF, STL, OBJ, GLB, GLTF): `meshexport.py`, one closed mesh per body with shared vertices (slicers need it), options for units, up axis and detail (game engines, glTF defaults to m and Y up). Mesh files from the project in the viewer: `meshview.py` (readers for STL, 3MF, AMF, OBJ, via `soma glb`).
 - CadQuery in and out (E100): `soma cadquery export|import` (`cqexport.py`), the block in exported scripts comes from `cqruntime.py`. `cqruntime.py` and `fasteners.py` are also under Apache 2.0 (E101), they must run without soma.
@@ -43,7 +44,7 @@ Details in `app/README.md`.
 - `strukturbaum-entwurf.html` (E82, implemented): structure tree, Analysis and Animation tabs, analysis report. Replaces the Parts tab and the switch at the top left in draft 2.
 - `ui-entwurf.html` (E38): first draft, colors and building blocks still apply, the layout no longer does.
 
-**`docs/`** `images/` for the README, `phase0-ergebnisse.md` (finished prototype, code in the Git history up to `v0.5.0`).
+**`docs/`** `images/` for the README, `phase0-ergebnisse.md` (finished prototype, code in the Git history up to `v0.5.0`), `printed-fits-fiber-nylon.md` (printed parts that rub on each other, PAHT-CF).
 
 **Root:** `README.md`, `README.zh-CN.md` (AI translation, linked at the top of the README), `CHANGELOG.md`, `LICENSE`, `MODEL-EXCEPTION.md`, `THIRD_PARTY_NOTICES.md` (licenses of bundled components, shipped with the packages), `SECURITY.md`, `CONTRIBUTING.md` (issues and pull requests). Issue templates in `.github/ISSUE_TEMPLATE/`, pull request template in `.github/pull_request_template.md`.
 
