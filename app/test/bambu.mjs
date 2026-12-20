@@ -6,7 +6,8 @@
 // files: one G-code per plate. Also the print orientation, add_part(print_rotate=...): exports for printing (3MF, STL)
 // lay the parts flat while STEP keeps the assembled pose, parts of a turned component lie as their own model says, and a
 // part that does not lie flat gets a note with the fix. And --out with a file name, the file name of a model not saved
-// yet, clumping detection for high-temperature filaments. Call: npm run test:bambu.
+// yet, clumping detection for high-temperature filaments, the nozzle for the filament, several filaments with a filament
+// per part. Call: npm run test:bambu.
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -111,7 +112,11 @@ const slice = (file) => {
   const out = fs.mkdtempSync(path.join(work, 'slice-'));
   spawnSync(studio, ['--slice', '0', '--outputdir', out, file], { windowsHide: true, timeout: 15 * 60 * 1000 });
   const res = fs.existsSync(path.join(out, 'result.json')) ? JSON.parse(fs.readFileSync(path.join(out, 'result.json'), 'utf8')) : {};
-  return { code: res.return_code, error: res.error_string, gcodes: fs.readdirSync(out).filter((f) => /^plate_\d+\.gcode$/.test(f)).length };
+  const gcodes = fs.readdirSync(out).filter((f) => /^plate_\d+\.gcode$/.test(f));
+  // Grams of each filament on the first plate, from the G-code's header
+  const head = gcodes.length ? fs.readFileSync(path.join(out, gcodes.sort()[0]), 'utf8').slice(0, 20000) : '';
+  const grams = (/^; total filament weight \[g\] : (.*)$/m.exec(head)?.[1] ?? '').split(',').filter(Boolean).map(Number);
+  return { code: res.return_code, error: res.error_string, gcodes: gcodes.length, grams };
 };
 
 try {
@@ -259,7 +264,7 @@ add_part("Override", b, print_rotate=(90, 0, 0))
 
   // 10) Clumping detection: on for a high-temperature filament on a printer that probes for it, as Bambu Studio
   // recommends; not for PLA, not against the agent's own value, not with print by object
-  let asa = null;
+  let asa = null, paht = null;
   if (!studio) console.log('NOTE   Bambu Studio is not installed: clumping detection was not checked');
   else {
     const withSettings = (name, ps) => project(name, [['Box', 40, 40, 20]], { 'print-settings.json': JSON.stringify({ printer: 'Bambu Lab P2S 0.4 nozzle', ...ps }) });
@@ -281,9 +286,66 @@ add_part("Override", b, print_rotate=(90, 0, 0))
     const sb = byobj.ok ? projectSettings(byobj.out) : {};
     check('ABS printed by object: clumping detection stays off, the export says why', byobj.ok
       && first(sb.enable_wrapping_detection) === '0' && /does not work with print by object/.test(byobj.log), byobj.log.trim().slice(-300));
+
+    // The nozzle: fiber-filled engineering filament gets the 0.6 mm one, TPU 85A too (no 0.4 preset), PLA-CF stays on
+    // 0.4; "nozzle" in the settings wins
+    paht = withSettings('paht', { filament: 'PAHT-CF' });
+    const sn = paht.ok ? projectSettings(paht.out) : {};
+    check('PAHT-CF: the 0.6 mm nozzle with its presets, a warning to fit it', paht.ok
+      && sn.printer_settings_id === 'Bambu Lab P2S 0.6 nozzle' && first(sn.nozzle_diameter) === '0.6'
+      && / 0\.6 nozzle$/.test(first(sn.filament_settings_id)) && /0\.6 nozzle$/.test(sn.print_settings_id)
+      && /^warning: the file is for the 0\.6 mm nozzle.*fit a 0\.6 mm hardened steel nozzle/m.test(paht.log), paht.log.trim().slice(-400));
+    const keep = withSettings('pahtkeep', { filament: 'PAHT-CF', nozzle: 0.4 });
+    const sk = keep.ok ? projectSettings(keep.out) : {};
+    check('PAHT-CF with "nozzle": 0.4: stays on the 0.4 mm nozzle, no warning about it', keep.ok
+      && sk.printer_settings_id === 'Bambu Lab P2S 0.4 nozzle' && !/mm nozzle/.test(keep.log), keep.log.trim().slice(-300));
+    const tpu = withSettings('tpu85', { filament: 'TPU 85A' });
+    const st = tpu.ok ? projectSettings(tpu.out) : {};
+    check('TPU 85A: the 0.6 mm nozzle, its only preset is for it', tpu.ok && st.printer_settings_id === 'Bambu Lab P2S 0.6 nozzle'
+      && first(st.filament_settings_id).startsWith('Bambu TPU 85A') && /has no preset for the 0\.4 mm nozzle/.test(tpu.log), tpu.log.trim().slice(-300));
+    const placf = withSettings('placf', { filament: 'PLA-CF' });
+    const sc = placf.ok ? projectSettings(placf.out) : {};
+    check('PLA-CF stays on the 0.4 mm nozzle', placf.ok && sc.printer_settings_id === 'Bambu Lab P2S 0.4 nozzle'
+      && !/mm nozzle/.test(placf.log), placf.log.trim().slice(-300));
+    const badnz = withSettings('badnozzle', { filament: 'PLA Basic', nozzle: 0.5 });
+    check('"nozzle": 0.5: a clear message', badnz.code === 2 && /"nozzle" must be one of 0\.2, 0\.4, 0\.6, 0\.8/.test(badnz.log)
+      && !/Traceback/.test(badnz.log), badnz.log.trim().slice(-300));
   }
 
-  // 11) Bambu Studio slices every plate
+  // 11) Several filaments: "filament" as a list, "filament" per part under "objects". Every per-filament setting has
+  // its entries for each filament (a group one short made Bambu Studio crash), the parts carry their filament
+  const fils = { printer: 'Bambu Lab P2S 0.6 nozzle', filament: ['PLA Basic', 'PETG HF'], filament_color: ['#FFFFFF', '#000000'],
+    settings: { nozzle_temperature: [215, 240] }, objects: { Text: { filament: 2 } } };
+  const multi = project('multi', [['Base', 60, 60, 10], ['Text', 30, 10, 10], ['Spare', 20, 20, 10]], { 'print-settings.json': JSON.stringify(fils) });
+  const sm = multi.ok ? projectSettings(multi.out) : {};
+  const msm = multi.ok ? run(['-c', 'import sys, zipfile; print(zipfile.ZipFile(sys.argv[1]).read("Metadata/model_settings.config").decode())', multi.out]).stdout : '';
+  const extruders = Object.fromEntries([...msm.matchAll(/<metadata key="name" value="([^"]+)"\/>\s*<metadata key="extruder" value="(\d+)"/g)].map((m) => [m[1], m[2]]));
+  check('Two filaments: the parts carry their filament, each plate maps both, the colours are as given', multi.ok
+    && sm.filament_settings_id?.length === 2 && JSON.stringify(sm.filament_colour) === '["#FFFFFF","#000000"]'
+    && sm.filament_multi_colour?.length === 2 && sm.filament_map?.length === 2
+    && JSON.stringify(extruders) === '{"Base":"1","Text":"2","Spare":"1"}' && /key="filament_maps" value="1 1"/.test(msm),
+    JSON.stringify(extruders) + multi.log.trim().slice(-300));
+  check('Each part\'s id is the id of its mesh (2n-1)', multi.ok
+    && JSON.stringify([...msm.matchAll(/<part id="(\d+)"/g)].map((m) => m[1])) === '["1","3","5"]', msm.slice(0, 600));
+  check('Two filaments: purge volumes 2 x 2, one entry per filament plus process and printer in the groups', multi.ok
+    && sm.flush_volumes_matrix?.length === 2 * 2 * (sm.flush_multiplier?.length || 1) && sm.flush_volumes_vector?.length === 4
+    && sm.different_settings_to_system?.length === 4 && (!studio || sm.inherits_group?.length === 4), JSON.stringify(sm.inherits_group));
+  if (studio) {
+    const variants = sm.filament_self_index?.length ?? 0;
+    check('Two filaments: the filament settings of each filament, a temperature per filament spread over its variants', multi.ok
+      && sm.filament_settings_id.every((n) => / @BBL P2S 0\.6 nozzle$/.test(n)) && JSON.stringify(sm.filament_type) === '["PLA","PETG"]'
+      && variants > 0 && variants % 2 === 0 && sm.nozzle_temperature?.length === variants
+      && sm.nozzle_temperature.slice(0, variants / 2).every((v) => v === '215') && sm.nozzle_temperature.slice(variants / 2).every((v) => v === '240'),
+    JSON.stringify(sm.nozzle_temperature));
+  }
+  const idle = project('idle', [['Base', 60, 60, 10], ['Lid', 30, 30, 10]], { 'print-settings.json': JSON.stringify({ ...fils, objects: { Lid: { filament: 5 } } }) });
+  check('A part\'s filament out of range, and a filament no part uses: warnings, filament 1 instead', idle.ok
+    && /Lid: "filament" must be a number from 1 to 2/.test(idle.log) && /no part prints with filament 2/.test(idle.log), idle.log.trim().slice(-400));
+  const badfil = project('badfil', [['Box', 40, 40, 20]], { 'print-settings.json': JSON.stringify({ filament: [] }) });
+  check('"filament": []: a clear message', badfil.code === 2 && /"filament" must be a name or a list of names/.test(badfil.log)
+    && !/Traceback/.test(badfil.log), badfil.log.trim().slice(-300));
+
+  // 12) Bambu Studio slices every plate
   if (!studio) console.log('NOTE   Bambu Studio is not installed: the files were not sliced');
   else {
     const s1 = slice(one1.out), s2 = slice(many.out), s3 = slice(five.out), s5 = slice(long.out), s7 = slice(flat.out);
@@ -294,6 +356,11 @@ add_part("Override", b, print_rotate=(90, 0, 0))
     check('Bambu Studio slices the shelf with its parts laid flat', s7.code === 0 && s7.gcodes === i7.names.length, JSON.stringify(s7));
     const s8 = asa?.ok ? slice(asa.out) : {};
     check('Bambu Studio slices ASA with clumping detection', s8.code === 0 && s8.gcodes === 1, JSON.stringify(s8));
+    const s9 = paht?.ok ? slice(paht.out) : {};
+    check('Bambu Studio slices PAHT-CF for the 0.6 mm nozzle', s9.code === 0 && s9.gcodes === 1, JSON.stringify(s9));
+    const s10 = multi.ok ? slice(multi.out) : {};
+    check('Bambu Studio slices two filaments and prints with both', s10.code === 0 && s10.gcodes === 1
+      && s10.grams?.length === 2 && s10.grams.every((g) => g > 0), JSON.stringify(s10));
   }
 } catch (e) {
   console.log('ABORTED:', e.message);

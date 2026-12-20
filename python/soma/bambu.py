@@ -5,10 +5,14 @@ The settings come from `print-settings.json` in the project (or `--print-setting
 
     {
       "printer": "Bambu Lab P2S 0.4 nozzle",        # optional, default: the printer selected in Bambu Studio
+      "nozzle": 0.6,                                # optional, default: the printer's, 0.6 for fiber-filled PA, PPA, PET-CF
       "process": "0.20mm Standard @BBL P2S",        # optional, a process preset to start from
-      "filament": "Bambu PLA Basic",                # optional (the default), a filament preset or its short name
+      "filament": "Bambu PLA Basic",                # optional (the default), a filament preset or its short name,
+                                                    # or a list of them: filament 1, 2, ... ["PLA Basic", "PLA Matte"]
+      "filament_color": "#FFFFFF",                  # optional, a colour or one per filament
       "settings": {"layer_height": 0.2, "wall_loops": 3, "sparse_infill_density": "15%", "sparse_infill_pattern": "gyroid"},
-      "objects": {"Lid": {"enable_support": 1, "support_type": "tree(auto)"}},   # per part, overrides "settings"
+      "objects": {"Lid": {"enable_support": 1, "support_type": "tree(auto)", "filament": 2}},   # per part, overrides
+                                                    # "settings"; "filament": the part's filament (default 1)
       "rotate": [0, 180, 0],                        # degrees about X, Y, Z for every part, after its print_rotate
       "bed_type": "Textured PEI Plate"              # optional
     }
@@ -17,6 +21,11 @@ Keys under "settings" and "objects" are Bambu Studio's own setting names (the sa
 project_settings.config). The presets are read from the installed Bambu Studio (resolving `inherits`), so the file
 carries the complete profile of the printer, not only the changes. Without a Bambu Studio installation the file carries
 the changes and the preset names, and Bambu Studio fills in its defaults when it opens the file.
+
+With several filaments Bambu Studio's command line lays out the settings of every filament preset, this module sizes
+the project-level ones (colours, filament maps, purge volumes, the groups with an entry per filament) the way Bambu
+Studio saves them. A setting under "settings" that Bambu Studio keeps per filament applies to every filament, or give a
+list with one value per filament.
 """
 import json
 import math
@@ -37,6 +46,18 @@ DEFAULT_PRINTER = "Bambu Lab P2S 0.4 nozzle"
 DEFAULT_BED = "Textured PEI Plate"
 # The filament when the settings name none: the common one, not whatever the user last had selected in Bambu Studio
 DEFAULT_FILAMENT = "Bambu PLA Basic"
+# Filaments in one project at most (MAX_PHYSICAL_FILAMENT_COUNT in Bambu Studio's source)
+MAX_FILAMENTS = 32
+# Colours of filament 2, 3, ... when the settings give none: the ones Bambu Studio gives filaments the user adds
+# (Plater::get_next_color_for_filament), so the parts of each filament are told apart in its view
+FILAMENT_COLOURS = ("#FFFF00", "#FF0000", "#0000FF", "#00FFFF", "#C0C0C0", "#FFFFFF", "#000000", "#007FFF", "#8B00FF",
+                    "#66FF00", "#FFD700", "#002364", "#FF00FF", "#082567", "#7FFFD4", "#FFBF00")
+# Nozzle diameters of Bambu's printers, in the form of their preset names ("Bambu Lab P2S 0.6 nozzle")
+NOZZLES = ("0.2", "0.4", "0.6", "0.8")
+# Fiber-filled engineering filaments (filament_type of their presets): Bambu recommends a 0.6 mm hardened steel nozzle
+# for them, the fibers clog a 0.4 mm one more easily and wear it faster. PLA-CF and PETG-CF stay on the 0.4 mm nozzle,
+# Bambu's first choice for them.
+NOZZLE_06_TYPES = {"PA-CF", "PA6-CF", "PA-GF", "PA6-GF", "PPA-CF", "PPA-GF", "PPS-CF", "PET-CF"}
 # Space between parts on a plate, mm
 PLATE_GAP = 8.0
 # Distance from the plate's edges, mm: the skirt and the purge line need room, Bambu Studio refuses parts over the edge
@@ -389,9 +410,12 @@ class Profiles:
         merged.pop("include", None)
         return merged
 
-    def studio_defaults(self, machine, process, filament):
-        """The complete project settings of three flattened presets, written by Bambu Studio itself (its command line
-        fills every setting the presets leave out with its defaults). None without Bambu Studio or when it fails."""
+    def studio_defaults(self, machine, process, filaments):
+        """The complete project settings of flattened presets (a printer, a process, the filaments in their order),
+        written by Bambu Studio itself: its command line fills every setting the presets leave out with its defaults and
+        lays out the per-filament settings of several filaments (filament_self_index, the values per extruder variant,
+        inherits_group). The project-level settings (colours, filament_map, purge volumes) it leaves at its defaults.
+        None without Bambu Studio or when it fails."""
         inst = find_install()
         if inst is None:
             return None
@@ -402,13 +426,17 @@ class Profiles:
             stage.mkdir(parents=True, exist_ok=True)
         with tempfile.TemporaryDirectory(prefix="soma-bambu-", dir=stage) as tmp:
             tmp = Path(tmp)
-            files = []
-            for kind, data in (("machine", machine), ("process", process), ("filament", filament)):
+            files, fil_files = [], []
+            for kind, data in (("machine", machine), ("process", process)):
                 if data is None:
                     continue
                 f = tmp / f"{kind}.json"
                 f.write_text(json.dumps({**data, "inherits": "", "type": kind, "from": "system"}), encoding="utf-8")
                 files.append(f)
+            for i, data in enumerate(f for f in (filaments or []) if f is not None):
+                f = tmp / f"filament{i + 1}.json"
+                f.write_text(json.dumps({**data, "inherits": "", "type": "filament", "from": "system"}), encoding="utf-8")
+                fil_files.append(f)
             stl = tmp / "dummy.stl"
             # Bambu Studio's command line rejects a model that is not a solid, a 10 mm cube it accepts
             import struct
@@ -418,9 +446,9 @@ class Profiles:
             stl.write_bytes(b"cube".ljust(80, b" ") + struct.pack("<I", len(cube)) + b"".join(
                 struct.pack("<12fH", 0, 0, 0, *corner[a], *corner[b], *corner[c], 0) for a, b, c in cube))
             out = tmp / "settings.json"
-            args = [*inst["cmd"], "--load-settings", ";".join(str(f) for f in files if f.name != "filament.json")]
-            if (tmp / "filament.json").exists():
-                args += ["--load-filaments", str(tmp / "filament.json")]
+            args = [*inst["cmd"], "--load-settings", ";".join(str(f) for f in files)]
+            if fil_files:
+                args += ["--load-filaments", ";".join(str(f) for f in fil_files)]
             args += ["--export-settings", str(out), str(stl)]
             env = dict(os.environ)
             if inst["kind"] == "appimage":
@@ -448,7 +476,7 @@ def read_settings(path):
         raise SettingsError(f"{path} is not valid JSON: {e}")
     if not isinstance(data, dict):
         raise SettingsError(f"{path}: the top level must be an object")
-    known = {"printer", "process", "filament", "settings", "objects", "rotate", "bed_type", "filament_color"}
+    known = {"printer", "nozzle", "process", "filament", "settings", "objects", "rotate", "bed_type", "filament_color"}
     unknown = sorted(set(data) - known)
     if unknown:
         raise SettingsError(f"{path}: unknown key(s) {', '.join(unknown)}. Known: {', '.join(sorted(known))}. "
@@ -456,6 +484,18 @@ def read_settings(path):
     for k in ("settings", "objects"):
         if k in data and not isinstance(data[k], dict):
             raise SettingsError(f"{path}: \"{k}\" must be an object")
+    for k in ("filament", "filament_color"):
+        v = data.get(k)
+        if v is None or isinstance(v, str) and v.strip():
+            continue
+        if not (isinstance(v, list) and v and all(isinstance(x, str) and x.strip() for x in v)):
+            raise SettingsError(f"{path}: \"{k}\" must be a name or a list of names (filament 1, 2, ...)")
+        if len(v) > MAX_FILAMENTS:
+            raise SettingsError(f"{path}: \"{k}\" lists {len(v)}, Bambu Studio takes at most {MAX_FILAMENTS} filaments")
+    if isinstance(data.get("filament_color"), list) and len(data["filament_color"]) > len(filament_queries(data)):
+        raise SettingsError(f"{path}: \"filament_color\" lists more colours than there are filaments")
+    if "nozzle" in data and nozzle_text(data["nozzle"]) not in NOZZLES:
+        raise SettingsError(f"{path}: \"nozzle\" must be one of {', '.join(NOZZLES)} (mm)")
     rot = data.get("rotate")
     if rot is not None and not (isinstance(rot, list) and len(rot) == 3 and all(isinstance(v, (int, float)) for v in rot)):
         raise SettingsError(f"{path}: \"rotate\" must be three angles in degrees [x, y, z]")
@@ -476,9 +516,38 @@ def _as_list(v):
     return v if isinstance(v, list) else [] if v is None else [v]
 
 
+def filament_queries(cfg):
+    """The filaments of the settings in their order (filament 1, 2, ...): "filament" as a name or a list of names."""
+    v = cfg.get("filament")
+    names = [v] if isinstance(v, str) else list(v) if isinstance(v, list) else []
+    return [str(n).strip() for n in names if str(n).strip()] or [DEFAULT_FILAMENT]
+
+
+def part_filament(obj_cfg):
+    """The filament a part prints with from its settings in "objects" ("filament", or Bambu Studio's own name
+    "extruder"), as given, or None."""
+    for k in ("filament", "extruder"):
+        if k in obj_cfg:
+            return obj_cfg[k]
+    return None
+
+
 def _nozzle_suffix(printer):
     m = re.search(r"(\d\.\d) nozzle", printer)
     return m.group(1) if m else "0.4"
+
+
+def nozzle_text(v):
+    """0.6, "0.6" or "0.6 mm" -> "0.6", the form of the preset names; anything else as it is."""
+    try:
+        return f"{float(str(v).replace('mm', '').strip()):.1f}"
+    except ValueError:
+        return str(v)
+
+
+def with_nozzle(printer, nozzle):
+    """'Bambu Lab P2S 0.4 nozzle' -> 'Bambu Lab P2S 0.6 nozzle'."""
+    return re.sub(r" \d\.\d nozzle$", "", printer) + f" {nozzle} nozzle"
 
 
 def _printer_model(machine, printer):
@@ -505,13 +574,15 @@ def pick_process(profiles, printer, machine, layer, quality=None):
     own = printer_processes(profiles, printer, machine)
     nz = _nozzle_suffix(printer)
     qualities = [quality] if quality else ["Standard", "Balanced Quality", "High Quality"]
-    for lh in [layer] if layer else [0.2] if nz == "0.4" else []:
+    # Without a layer height half the nozzle: 0.20 mm on the 0.4 nozzle, 0.30 mm on the 0.6 one (Bambu's Standard)
+    layer = layer or round(float(nz) / 2, 2)
+    for lh in [layer]:
         for q in qualities:
             hit = [n for n in own if n.lower().startswith(f"{lh:.2f}mm {q} @".lower())]
             if hit:
                 return hit[0]
     # No preset for that layer height: the same quality at the nearest layer height
-    want = layer or 0.2
+    want = layer
     cands = [n for n in own if any(f" {q} @".lower() in n.lower() for q in qualities)]
     if not cands and not quality:
         cands = own
@@ -522,8 +593,10 @@ def pick_process(profiles, printer, machine, layer, quality=None):
 
 
 def resolve_process(profiles, query, printer, machine, layer):
-    """A process preset from its full name or a short one: "High Quality", "0.12mm High Quality", "Strength"."""
-    if profiles.has("process", query):
+    """A process preset from its full name or a short one: "High Quality", "0.12mm High Quality", "Strength". A full name
+    for another printer or nozzle ("0.20mm Standard @BBL P2S" for the 0.6 nozzle) gives the same quality for this one."""
+    own = printer_processes(profiles, printer, machine) if machine else []
+    if profiles.has("process", query) and (not own or query in own):
         return query
     m = re.match(r"\s*(\d+(?:\.\d+)?)\s*mm\s*(.*?)\s*$", query)
     lh, quality = (float(m.group(1)), m.group(2)) if m else (layer, query.strip())
@@ -531,20 +604,83 @@ def resolve_process(profiles, query, printer, machine, layer):
     return pick_process(profiles, printer, machine, lh, quality or None)
 
 
+def _fits(profiles, name, printer):
+    """The filament preset is made for the printer and its nozzle (compatible_printers; none listed: any)."""
+    comp = (profiles.load("filament", name) or {}).get("compatible_printers") or []
+    return not comp or printer in comp
+
+
 def pick_filament(profiles, query, printer, machine):
-    """Resolves a filament name or short name ("PETG HF", "Bambu PLA Basic") to a system preset for the printer."""
+    """Resolves a filament name or short name ("PETG HF", "Bambu PLA Basic") to a system preset made for the printer and
+    its nozzle: "Bambu TPU 85A @BBL P2S" is only for the 0.6 mm nozzle, so on the 0.4 one there is none (None)."""
     short = _short_model(_printer_model(machine, printer))
     nz = _nozzle_suffix(printer)
     if profiles.has("filament", query):
-        return query
+        if _fits(profiles, query, printer):
+            return query
+        query = re.sub(r"\s*@.*$", "", query)  # the preset for another printer or nozzle: the same filament for this one
     base = query if query.lower().startswith(("bambu ", "generic ")) else f"Bambu {query}"
     for cand in (f"{base} @BBL {short} {nz} nozzle", f"{base} @BBL {short}", f"{base} @BBL {short} 0.4 nozzle"):
-        if profiles.has("filament", cand):
+        if profiles.has("filament", cand) and _fits(profiles, cand, printer):
             return cand
     low = query.lower()
-    hits = [n for n in profiles.names("filament") if f"@bbl {short}".lower() in n.lower() and low in n.lower()]
+    hits = [n for n in profiles.names("filament") if f"@bbl {short}".lower() in n.lower() and low in n.lower()
+            and _fits(profiles, n, printer)]
     hits.sort(key=len)
     return hits[0] if hits else None
+
+
+def filament_nozzles(profiles, query, printer):
+    """{nozzle: filament preset} for the nozzles of this printer model that the filament has a preset for."""
+    out = {}
+    for nz in NOZZLES:
+        p = with_nozzle(printer, nz)
+        m = profiles.load("machine", p)
+        if m is not None:
+            name = pick_filament(profiles, query, p, m)
+            if name:
+                out[nz] = name
+    return out
+
+
+def choose_nozzle(profiles, printer, fil_q, cfg):
+    """The printer preset with the nozzle the filament needs. Returns (printer, warning or None).
+
+    With "nozzle" in the settings that one. Otherwise the printer's own, except for fiber-filled engineering filaments
+    (PAHT-CF, PA6-GF, PPA-CF ...: the 0.6 mm nozzle, as Bambu recommends) and filaments without a preset for that nozzle
+    (TPU 85A: 0.6 mm and up, Sparkle or Wood: not 0.2 mm), which get the next nozzle they have one for. A different
+    nozzle is a warning: the user has to fit it before printing."""
+    cur = _nozzle_suffix(printer)
+    have = filament_nozzles(profiles, fil_q, printer)
+    if "nozzle" in cfg:
+        nz = nozzle_text(cfg["nozzle"])
+        if profiles.load("machine", with_nozzle(printer, nz)) is None:
+            return printer, f"no printer preset {with_nozzle(printer, nz)!r}, using {printer!r}"
+        if have and nz not in have:
+            return with_nozzle(printer, nz), (f"{fil_q} has no preset for the {nz} mm nozzle of this printer (it has: "
+                                              f"{', '.join(n + ' mm' for n in have)}), Bambu Studio may refuse it")
+        return with_nozzle(printer, nz), None
+    if not have:
+        return printer, None  # the filament is not there at all: said later
+    ftype = str((_as_list((profiles.load("filament", next(iter(have.values()))) or {}).get("filament_type")) or [""])[0])
+    want = "0.6" if ftype.upper() in NOZZLE_06_TYPES and float(cur) < 0.6 else cur
+    recommended = want != cur
+    if want not in have:
+        larger = [n for n in NOZZLES if float(n) >= float(want) and n in have]
+        if not larger:
+            return printer, None
+        want = larger[0]
+    if want == cur:
+        return printer, None
+    name = have[want]
+    if recommended:
+        why = f"as Bambu recommends for fiber-filled {ftype} (fewer clogs, less wear)"
+        keep = f", or set \"nozzle\": {cur} in print-settings.json to keep the {cur} mm one"
+    else:
+        why = f"{name} has no preset for the {cur} mm nozzle"
+        keep = ""
+    return with_nozzle(printer, want), (f"the file is for the {want} mm nozzle, {why}: fit a {want} mm "
+                                        f"{'hardened steel ' if recommended else ''}nozzle before printing{keep}")
 
 
 def high_temp_filaments():
@@ -564,19 +700,21 @@ def _on(v):
     return str((_as_list(v) or ["0"])[0]).lower() in ("1", "true")
 
 
-def clumping_detection(out, machine, cfg, filament_name):
+def clumping_detection(out, machine, cfg, filament_names):
     """Turns on clumping detection (nozzle probing, `enable_wrapping_detection`) where Bambu Studio recommends it: a
-    high-temperature filament (ABS, ASA, PC, PA ...) on a printer that can probe for it (P2S, H2D, H2S, H2C). Bambu
+    high-temperature filament (ABS, ASA, PC, PA ...) among the filaments, on a printer that can probe for it (P2S, H2D, H2S, H2C). Bambu
     Studio warns when slicing such a file without it. Returns a note for the agent, or None. The agent's own value in
     "settings" wins; nothing is turned on where Bambu Studio does not allow it (print by object, spiral vase) or
     without the prime tower it needs."""
     given = cfg.get("settings") or {}
     if "enable_wrapping_detection" in given or not machine or not str(machine.get("wrapping_detection_gcode") or "").strip():
         return None
-    ftype = str((_as_list(out.get("filament_type")) or [""])[0]).upper()
-    if ftype not in high_temp_filaments() or _on(out.get("enable_wrapping_detection")):
+    types = [str(t).upper() for t in _as_list(out.get("filament_type"))]
+    hot = [i for i, t in enumerate(types) if t in high_temp_filaments()]
+    if not hot or _on(out.get("enable_wrapping_detection")):
         return None
-    who = filament_name or ftype
+    names = filament_names or []
+    who = (names[hot[0]] if hot[0] < len(names) else None) or types[hot[0]]
     if str((_as_list(out.get("print_sequence")) or [""])[0]) == "by object" or _on(out.get("spiral_mode")):
         return (f"Bambu Studio recommends clumping detection for {who}, but it does not work with print by object or "
                 "spiral vase mode: left off")
@@ -591,12 +729,19 @@ def clumping_detection(out, machine, cfg, filament_name):
 
 # --- project_settings.config ---------------------------------------------------------------------------------------
 
-def _vec(v, like):
-    """A scalar for a setting that Bambu Studio stores per filament or extruder is wrapped into a one-element list."""
+def _vec(v, like, self_index=None):
+    """A value for a setting that Bambu Studio stores as a list (per filament, per extruder variant of each filament,
+    per extruder): a single value goes into every element, so all filaments and variants get it; a list with one value
+    per filament is spread over the variants of each filament (self_index: filament_self_index as numbers). Any other
+    list as given."""
     if isinstance(like, list) and not isinstance(v, list):
-        return [_text(v)]
+        return [_text(v)] * max(len(like), 1)
     if isinstance(v, list):
-        return [_text(x) for x in v]
+        vals = [_text(x) for x in v]
+        if (isinstance(like, list) and self_index and len(like) == len(self_index) != len(vals)
+                and len(vals) == max(self_index)):
+            return [vals[i - 1] for i in self_index]
+        return vals
     return _text(v)
 
 
@@ -611,6 +756,14 @@ def build_project_settings(cfg, profiles=None):
                if find_install() else "Bambu Studio was not found (set SOMA_BAMBU_STUDIO to its program)")
         warnings.append(f"{why}; the file carries only the settings given, Bambu Studio fills in its defaults when it opens it")
     printer = cfg.get("printer") or conf.get("machine") or DEFAULT_PRINTER
+    fil_qs = filament_queries(cfg)
+    fil_q = fil_qs[0]  # filament 1 chooses the nozzle
+    if profiles.available and profiles.load("machine", printer) is not None:
+        printer, why = choose_nozzle(profiles, printer, fil_q, cfg)
+        if why:
+            warnings.append(why)
+    elif "nozzle" in cfg:
+        printer = with_nozzle(printer, nozzle_text(cfg["nozzle"]))
     machine = profiles.load("machine", printer) if profiles.available else None
     if profiles.available and machine is None:
         warnings.append(f"printer preset {printer!r} not found in Bambu Studio's profiles, using only the settings given")
@@ -628,21 +781,28 @@ def build_project_settings(cfg, profiles=None):
     process = profiles.load("process", process_name) if process_name and profiles.available else None
     if process_name and profiles.available and process is None:
         warnings.append(f"process preset {process_name!r} not found, using only the settings given")
-    fil_q = cfg.get("filament") or DEFAULT_FILAMENT
-    filament_name = None
-    if fil_q and profiles.available:
-        filament_name = pick_filament(profiles, fil_q, printer, machine)
-        if not filament_name:
-            warnings.append(f"filament preset {fil_q!r} not found for {printer!r}, using only the filament type")
-    filament = profiles.load("filament", filament_name) if filament_name else None
+    n = len(fil_qs)
+    names, presets = [], []  # per filament: its preset name (None: not found) and the flattened preset
+    for i, q in enumerate(fil_qs):
+        name = pick_filament(profiles, q, printer, machine) if profiles.available else None
+        if profiles.available and not name:
+            if n == 1:
+                warnings.append(f"filament preset {q!r} not found for {printer!r}, using only the filament type")
+            else:
+                # With several filaments every one needs a preset, or the per-filament settings do not line up
+                name = pick_filament(profiles, DEFAULT_FILAMENT, printer, machine)
+                warnings.append(f"filament {i + 1}: preset {q!r} not found for {printer!r}, using {name or DEFAULT_FILAMENT}")
+        names.append(name)
+        presets.append(profiles.load("filament", name) if name else None)
+    filament_name, filament = names[0], presets[0]
 
     # Bambu Studio's own complete config (all ~600 settings) when it is installed: it refuses a project file that lacks
-    # settings its presets rely on. Otherwise the presets alone.
-    out = (profiles.studio_defaults(machine, process, filament) or {}) if machine else {}
+    # settings its presets rely on, and it lays out the settings of several filaments. Otherwise the presets alone.
+    out = (profiles.studio_defaults(machine, process, presets) or {}) if machine else {}
     if machine and not out:
         warnings.append("could not run Bambu Studio to complete the settings, the file has only the preset values")
     origin = {}  # setting -> "printer" | "process" | "filament", for different_settings_to_system
-    for kind, data in (("printer", machine), ("process", process), ("filament", filament)):
+    for kind, data in (("printer", machine), ("process", process), ("filament", _join_filaments(presets))):
         for k, v in (data or {}).items():
             if k not in _META:
                 out.setdefault(k, v)
@@ -651,32 +811,35 @@ def build_project_settings(cfg, profiles=None):
     out["inherits"] = ""
     out["printer_settings_id"] = printer
     out["print_settings_id"] = process_name or ""
-    out["filament_settings_id"] = [filament_name or fil_q or ""]
+    out["filament_settings_id"] = [name or q for name, q in zip(names, fil_qs)]
     if machine:
         out["printer_model"] = _printer_model(machine, printer)
         for k in ("nozzle_diameter", "printer_variant"):
             if k in machine:
                 out[k] = machine[k]
-    if fil_q and not filament:
+    if n == 1 and not filament:
         out["filament_type"] = [str(fil_q).split()[-1].upper() if " " in str(fil_q) else str(fil_q).upper()]
-    if cfg.get("filament_color"):
-        out["filament_colour"] = [cfg["filament_color"]]
+    _project_filaments(out, n, cfg.get("filament_color"))
     # Bambu Studio's default is the Cool Plate, which it refuses for PETG, ABS, ASA and others. The textured PEI plate
     # works for everything Bambu sells a filament for.
     out["curr_bed_type"] = cfg.get("bed_type") or DEFAULT_BED
     bad = check_value("curr_bed_type", out["curr_bed_type"])
     if bad:
         warnings.append(f"bed_type: {bad}")
-    elif filament:
+    else:
         # A filament preset marks the plates it is not made for with a bed temperature of 0 (PETG on the Cool Plate):
-        # Bambu Studio then refuses to slice, so say it now and name the plates that work
-        temp = lambda plate: str((_as_list(filament.get(_PLATE_TEMP.get(plate, ""))) or ["?"])[0])
-        if temp(out["curr_bed_type"]) == "0":
-            ok = [p for p in _PLATE_TEMP if temp(p) not in ("0", "?")]
-            warnings.append(f"{filament_name} is not made for the {out['curr_bed_type']} (Bambu Studio will refuse to "
-                            f"slice); set \"bed_type\" to one of: {', '.join(ok)}")
+        # Bambu Studio then refuses to slice, so say it now and name the plates that work for all filaments
+        temp = lambda fil, plate: str((_as_list(fil.get(_PLATE_TEMP.get(plate, ""))) or ["?"])[0])
+        known_fils = [(nm, f) for nm, f in zip(names, presets) if f]
+        unfit = [nm for nm, f in known_fils if temp(f, out["curr_bed_type"]) == "0"]
+        if unfit:
+            ok = [p for p in _PLATE_TEMP if all(temp(f, p) not in ("0", "?") for _, f in known_fils)]
+            warnings.append(f"{', '.join(dict.fromkeys(unfit))} {'is' if len(set(unfit)) == 1 else 'are'} not made for the "
+                            f"{out['curr_bed_type']} (Bambu Studio will refuse to slice); set \"bed_type\" to one of: "
+                            + (", ".join(ok) or "none fits all of these filaments"))
 
     changed = {"printer": [], "process": [], "filament": []}
+    self_index = [int(i) for i in _as_list(out.get("filament_self_index")) if str(i).isdigit()]
     known = set(out)
     for k, v in (cfg.get("settings") or {}).items():
         if profiles.available and known and k not in known:
@@ -686,18 +849,82 @@ def build_project_settings(cfg, profiles=None):
             warnings.append(bad)
         elif k not in known and k not in reference() and not profiles.available:
             warnings.append(f"setting {k!r} is not a known Bambu Studio setting (soma bambu-settings {k})")
-        out[k] = _vec(v, out.get(k))
+        out[k] = _vec(v, out.get(k), self_index)
         changed[origin.get(k, "process")].append(k)
     # After the agent's settings: print by object or spiral vase there rule it out
-    note = clumping_detection(out, machine, cfg, filament_name)
+    note = clumping_detection(out, machine, cfg, names)
     if note:
         warnings.append(f"note: {note}")
         if note.startswith("clumping detection on"):
             changed["process"] += [k for k in ("enable_wrapping_detection", "enable_prime_tower")
                                    if k not in changed["process"] and (process or {}).get(k) != "1"]
-    diff =[";".join(changed["process"]), ";".join(changed["filament"]), ";".join(changed["printer"])]
-    out["different_settings_to_system"] = diff
+    # Process, each filament, printer: the agent's filament settings apply to every filament
+    out["different_settings_to_system"] = ([";".join(changed["process"])] + [";".join(changed["filament"])] * n
+                                           + [";".join(changed["printer"])])
     return out, warnings
+
+
+def _join_filaments(presets):
+    """The settings of flattened filament presets as one project config, in Bambu Studio's layout: each list setting
+    holds the lists of the filaments one after the other (per filament, or per extruder variant of each filament), and
+    filament_self_index says which entries belong to which filament. Only used where Bambu Studio's command line did
+    not lay them out itself."""
+    presets = [p for p in presets if p]
+    if not presets:
+        return {}
+    out = {}
+    for k in dict.fromkeys(k for p in presets for k in p if k not in _META):
+        vals = [p.get(k, next(q[k] for q in presets if k in q)) for p in presets]
+        out[k] = [x for v in vals for x in _as_list(v)] if any(isinstance(v, list) for v in vals) else vals[0]
+    out["filament_self_index"] = [str(i + 1) for i, p in enumerate(presets)
+                                  for _ in (_as_list(p.get("filament_extruder_variant")) or [""])]
+    return out
+
+
+# Project settings Bambu Studio keeps one value per filament, and the value a new filament gets (None: the first
+# filament's). Its command line leaves them at its defaults for one filament.
+_PER_FILAMENT_PROJECT = {"filament_map": "1", "filament_map_2": "1", "filament_nozzle_map": None,
+                         "filament_volume_map": None, "filament_diameter_map": None, "filament_is_mixed": "0",
+                         "filament_mixed_components": "", "filament_mixed_sublayer_ratios": "",
+                         "filament_mixed_gradient": "0", "filament_mixed_gradient_range": "",
+                         "filament_mixed_gradient_curve": "", "filament_mixed_gradient_per_part": "0"}
+
+
+def _project_filaments(out, n, colours=None):
+    """Sizes the project-level settings for n filaments the way Bambu Studio saves them: colours, the filament maps,
+    the purge volumes (an n x n matrix per nozzle), and the groups that have an entry for the process, each filament
+    and the printer. A project whose groups are shorter than its filament list makes Bambu Studio read past their end
+    and crash (inherits_group with 3 entries and 2 filaments)."""
+    given = [colours] if isinstance(colours, str) else list(colours or [])
+    first = (_as_list(out.get("filament_colour")) or ["#00AE42"])[0]
+    out["filament_colour"] = [given[i] if i < len(given) else first if i == 0 else FILAMENT_COLOURS[(i - 1) % len(FILAMENT_COLOURS)]
+                              for i in range(n)]
+    out["filament_multi_colour"] = list(out["filament_colour"])
+    out["filament_colour_type"] = ["1"] * n
+    for k, fill in _PER_FILAMENT_PROJECT.items():
+        v = out.get(k)
+        if isinstance(v, list) and len(v) != n:
+            head = v[0] if v else fill if fill is not None else ""
+            out[k] = (v + [fill if fill is not None else head] * n)[:n]
+    # Purge volumes: one vector pair per filament, a matrix per nozzle (flush_multiplier has one value per nozzle).
+    # Between two filaments the sum of the pair, as Bambu Studio fills a filament it adds; it recalculates them from the
+    # colours in its purge dialog.
+    vec = [_text(float(x)) for x in _as_list(out.get("flush_volumes_vector"))[:2]] if out.get("flush_volumes_vector") else []
+    vec = vec if len(vec) == 2 else ["140", "140"]
+    nozzles = max(1, len(_as_list(out.get("flush_multiplier"))))
+    purge = _text(float(vec[0]) + float(vec[1]))
+    out["flush_volumes_vector"] = vec * n
+    out["flush_volumes_matrix"] = ["0" if i == j else purge for _ in range(nozzles) for i in range(n) for j in range(n)]
+    # [process, filament 1 .. n, printer]
+    for k in ("inherits_group", "compatible_machine_expression_group"):
+        g = out.get(k)
+        if isinstance(g, list) and len(g) != n + 2:
+            g = g or ["", ""]
+            mid = (g[1:-1] + [""] * n)[:n] if len(g) > 2 else [""] * n
+            out[k] = [g[0]] + mid + [g[-1] if len(g) > 1 else ""]
+    g = out.get("compatible_process_expression_group")
+    if isinstance(g, list) and len(g) != n:
+        out["compatible_process_expression_group"] = (g + [""] * n)[:n]
 
 
 # --- the 3MF -------------------------------------------------------------------------------------------------------
@@ -854,6 +1081,8 @@ def write_bambu_3mf(path, items, cfg=None, profiles=None, title=None):
           'xmlns:BambuStudio="http://schemas.bambulab.com/package/2021" unit="millimeter" xml:lang="en-US" requiredextensions="p"')
     files, res, build, meta = {}, [], [], []
     inst = [[] for _ in range(count)]  # the instances of each plate
+    fil_names = _as_list(project.get("filament_settings_id")) or [DEFAULT_FILAMENT]
+    n_fil, used = len(fil_names), set()  # the filaments, and those a part prints with
     for n, (name, pos, tri, (px, py), plate) in enumerate(placed, start=1):
         # The 3MF places items in Bambu Studio's scene, where every plate has its own spot
         ox, oy = plate_origin(plate, count, x1 - x0, y1 - y0)
@@ -872,7 +1101,20 @@ def write_bambu_3mf(path, items, cfg=None, profiles=None, title=None):
                    'transform="1 0 0 0 1 0 0 0 1 0 0 0"/>\n   </components>\n  </object>\n')
         build.append(f'  <item objectid="{oid}" p:UUID="{uid(uidn + 3)}" '
                      f'transform="1 0 0 0 1 0 0 0 1 {_num(px)} {_num(py)} 0" printable="1"/>\n')
-        obj_cfg = objects.get(name) or objects.get(name.replace(" ", "_")) or {}
+        obj_cfg = dict(objects.get(name) or objects.get(name.replace(" ", "_")) or {})
+        # The part's filament (1 .. the number of filaments): Bambu Studio's "extruder" of the object
+        fil = part_filament(obj_cfg)
+        obj_cfg.pop("filament", None)
+        obj_cfg.pop("extruder", None)
+        try:
+            fil = int(fil) if fil is not None else 1
+        except (TypeError, ValueError):
+            fil = 0
+        if not 1 <= fil <= n_fil:
+            warnings.append(f"{name}: \"filament\" must be a number from 1 to {n_fil} (the filaments in \"filament\"), "
+                            "using filament 1")
+            fil = 1
+        used.add(fil)
         for k, v in obj_cfg.items():
             bad = check_value(k, v)
             if bad:
@@ -880,9 +1122,10 @@ def write_bambu_3mf(path, items, cfg=None, profiles=None, title=None):
             elif k not in reference() and k not in project:
                 warnings.append(f"{name}: setting {k!r} is not a known Bambu Studio setting (soma bambu-settings {k})")
         extra = "".join(f'\n  <metadata key="{k}" value={quoteattr(_text(v))}/>' for k, v in obj_cfg.items())
+        # The part's id is the id of its mesh in the object file: Bambu Studio finds a part's own settings by it
         meta.append(f' <object id="{oid}">\n  <metadata key="name" value={quoteattr(name)}/>\n'
-                    f'  <metadata key="extruder" value="1"/>{extra}\n  <metadata face_count="{len(tri)}"/>\n'
-                    f'  <part id="{n}" subtype="normal_part">\n   <metadata key="name" value={quoteattr(name)}/>\n'
+                    f'  <metadata key="extruder" value="{fil}"/>{extra}\n  <metadata face_count="{len(tri)}"/>\n'
+                    f'  <part id="{mid}" subtype="normal_part">\n   <metadata key="name" value={quoteattr(name)}/>\n'
                     '   <metadata key="matrix" value="1 0 0 0 0 1 0 0 0 0 1 0 0 0 0 1"/>\n'
                     '   <metadata key="source_object_id" value="0"/>\n   <metadata key="source_volume_id" value="0"/>\n'
                     f'   <mesh_stat face_count="{len(tri)}" edges_fixed="0" degenerate_facets="0" facets_removed="0" '
@@ -893,6 +1136,13 @@ def write_bambu_3mf(path, items, cfg=None, profiles=None, title=None):
     unknown = [k for k in objects if k not in {p[0] for p in placed} | {p[0].replace(" ", "_") for p in placed}]
     if unknown and len(placed) > 1:
         warnings.append(f"\"objects\" in the settings names no part in this file: {', '.join(unknown)}")
+    idle = [f"{i} ({fil_names[i - 1]})" for i in range(1, n_fil + 1) if i not in used]
+    if idle and len(placed) > 1:
+        warnings.append(f"no part prints with filament {', '.join(idle)}: give parts \"filament\": <number> under \"objects\"")
+    # With several filaments each plate maps them to the printer's extruders, as Bambu Studio saves it (all on extruder
+    # 1 of a single-extruder printer; Bambu Studio regroups them on a printer with two)
+    fil_maps = ('  <metadata key="filament_map_mode" value="Auto For Flush"/>\n'
+                f'  <metadata key="filament_maps" value="{" ".join(["1"] * n_fil)}"/>\n') if n_fil > 1 else ""
     files["3D/3dmodel.model"] = (
         f'<?xml version="1.0" encoding="UTF-8"?>\n<model {ns}>\n'
         # Bambu Studio only reads project_settings.config from files whose Application starts with
@@ -905,7 +1155,7 @@ def write_bambu_3mf(path, items, cfg=None, profiles=None, title=None):
     files["Metadata/model_settings.config"] = (
         '<?xml version="1.0" encoding="UTF-8"?>\n<config>\n' + "".join(meta) + "".join(
             f' <plate>\n  <metadata key="plater_id" value="{k + 1}"/>\n  <metadata key="plater_name" value={quoteattr(names[k])}/>\n'
-            '  <metadata key="locked" value="false"/>\n' + "".join(inst[k]) + ' </plate>\n' for k in range(count))
+            '  <metadata key="locked" value="false"/>\n' + fil_maps + "".join(inst[k]) + ' </plate>\n' for k in range(count))
         + '</config>\n')
     files["Metadata/project_settings.config"] = json.dumps(project, indent=4, ensure_ascii=False)
     files["[Content_Types].xml"] = (
