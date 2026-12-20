@@ -18,7 +18,8 @@ import { GitRepo, type GitStatus } from './git';
 import { MeasureService } from './measure';
 import { ensureEnv, envIsCurrent, installMissing, missingPackages } from './packages';
 import { checkParamValue, isParamValue, readUserParams, writeUserParams } from './params';
-import { backupsDir, helpDir, previewsDir, skillBackupsDir, skillDirs, userDataDir } from './paths';
+import { backupsDir, helpDir, previewsDir, skillBackupsDir, skillDirs, templateDir, userDataDir } from './paths';
+import { freeFileName, isDefaultModelName, suggestModelName } from './modelname';
 import { syncHelpImages } from './help';
 import { HELP_SKILL } from '../shared/help';
 import { previewComplete as previewReady, stepPreview, storeBuildAsPreview, type StepStamp } from './previews';
@@ -85,6 +86,8 @@ function lastJson<T>(out: string): T | null {
   return null;
 }
 const safeFileName = (n: string) => n.replace(/[<>:"/\\|?*\x00-\x1f]/g, '_').trim() || 'Model';
+/** The template's model.py: its docstring describes the starter box, so it is no name for the user's model. */
+const readTemplateScript = () => { try { return fs.readFileSync(path.join(templateDir(), 'model.py'), 'utf8'); } catch { return undefined; } };
 /** Modelle werden als .soma gespeichert (E79), innen eine ZIP. Geöffnet wird auch eine .zip. */
 /** Netzformate, für die `soma export` Einheit, Achse und Detailstufe kennt (Issue #8) */
 const MESH_EXPORT_FORMATS = ['stl', '3mf', 'amf', 'obj', 'glb', 'gltf'];
@@ -708,9 +711,12 @@ ${t}`, buttons: ['Replace', 'Cancel'],
     else if (!zipPath) {
       const pj = readProjectJson(s.id);
       const prev = legacy ?? app.zipPath;
-      const name = `${safeFileName(pj?.name ?? 'Model')}${MODEL_EXT}`;
       // Vorschlag: neben der bisherigen Datei, sonst in Dokumente
-      const suggest = legacy ? modelPath(legacy) : prev && fs.existsSync(path.dirname(prev)) ? path.join(path.dirname(prev), name) : name;
+      const folder = prev && fs.existsSync(path.dirname(prev)) ? path.dirname(prev) : documentsDir();
+      // Still called "New model": suggest what the model is (its docstring, its parts), in a name no other file there has
+      const derived = isDefaultModelName(pj?.name) ? suggestModelName(s.dir, pj?.entry, readTemplateScript()) : null;
+      const name = derived ? freeFileName(folder, safeFileName(derived), MODEL_EXT) : `${safeFileName(pj?.name ?? 'Model')}${MODEL_EXT}`;
+      const suggest = legacy && !derived ? modelPath(legacy) : path.join(folder, name);
       const chosen = await choosePath('save', suggest, move ? 'Rename or move model' : 'Save model');
       if (!chosen) return { cancelled: true };
       zipPath = modelPath(chosen);

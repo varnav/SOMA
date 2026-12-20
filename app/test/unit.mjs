@@ -405,6 +405,39 @@ try {
     && !!fileOpBlockReason('.soma/skills/cnc.md', 'delete') && !!fileOpBlockReason('.soma/skills/neu.md', 'create') && !!fileOpBlockReason('.soma/skills', 'delete')
     && fileOpBlockReason('.soma/feedback/a.png', 'delete') === null && /Internal/.test(fileOpBlockReason('.soma/project.json', 'delete') ?? ''));
 
+  // Name suggested on the first save of a model still called "New model": docstring of model.py, else its parts
+  const mnOut = path.join(tmp, 'modelname.mjs');
+  await build({ entryPoints: [path.join(APP, 'src', 'main', 'modelname.ts')], outfile: mnOut, bundle: true, platform: 'node', format: 'esm', logLevel: 'silent' });
+  const MN = await import(pathToFileURL(mnOut).href);
+  check('Docstring: first line after comments and a shebang, also with single quotes',
+    MN.moduleDocstring('#!/usr/bin/env python\n# comment\n\n"""\n  Phone stand: holds a phone.\nMore."""\nimport cq') === 'Phone stand: holds a phone.'
+    && MN.moduleDocstring("r'''Hook'''") === 'Hook' && MN.moduleDocstring('import cadquery\n"""late"""') === null);
+  check('Docstring as a name: first phrase, no article or final period, capitalized, cut at a word',
+    MN.nameFromDocstring('Phone stand: holds a phone at 60°') === 'Phone stand' && MN.nameFromDocstring('A wall bracket for a 20 mm rail.') === 'Wall bracket for a 20 mm rail'
+    && MN.nameFromDocstring('cable clip - two sizes') === 'Cable clip' && MN.nameFromDocstring('Bracket (M5)') === 'Bracket'
+    && MN.nameFromDocstring('New model.') === null && MN.nameFromDocstring('---') === null
+    && MN.nameFromDocstring('word '.repeat(20)).length <= 60 && !MN.nameFromDocstring('word '.repeat(20)).endsWith(' '));
+  check('Parts as a name: top groups and ungrouped parts, no reference parts, screws only when nothing else',
+    MN.nameFromParts([{ name: 'Body' }, { name: 'Lid' }]) === 'Body and Lid'
+    && MN.nameFromParts([{ name: 'Arm L', group: 'Gripper/Arms' }, { name: 'Arm R', group: 'Gripper/Arms' }, { name: 'Board', role: 'reference' }, { name: 'M3 screw', role: 'hardware' }]) === 'Gripper'
+    && MN.nameFromParts([{ name: 'A' }, { name: 'B' }, { name: 'C' }, { name: 'D' }]) === 'A, B and 2 more'
+    && MN.nameFromParts([{ name: 'M3 screw', role: 'hardware' }]) === 'M3 screw' && MN.nameFromParts([{ name: 'Board', role: 'reference' }]) === null && MN.nameFromParts([]) === null);
+  const mdir = path.join(tmp, 'name-model');
+  fs.mkdirSync(path.join(mdir, '.soma'), { recursive: true });
+  const tmpl = fs.readFileSync(path.join(APP, 'resources', 'template', 'model.py'), 'utf8');
+  fs.writeFileSync(path.join(mdir, 'model.py'), tmpl);
+  check('Unchanged template and no build: no suggestion', MN.suggestModelName(mdir, 'model.py', tmpl) === null);
+  fs.writeFileSync(path.join(mdir, '.soma', 'model.map.json'), JSON.stringify({ version: 0, parts: [{ name: 'Body' }, { name: 'Lid' }] }));
+  check('Template docstring does not count, the parts do', MN.suggestModelName(mdir, 'model.py', tmpl) === 'Body and Lid');
+  fs.writeFileSync(path.join(mdir, 'model.py'), '"""Desk cable organizer: three slots."""\n' + tmpl.slice(tmpl.indexOf('import')));
+  check('Docstring written by the agent wins over the parts', MN.suggestModelName(mdir, 'model.py', tmpl) === 'Desk cable organizer');
+  fs.writeFileSync(path.join(mdir, '.soma', 'model.map.json'), '{broken');
+  check('Entry outside the model is not read, a broken map gives no name', MN.suggestModelName(mdir, '../model.py', tmpl) === null);
+  check('Default names are recognized, also the old German one', MN.isDefaultModelName('New model') && MN.isDefaultModelName('Neues Modell') && MN.isDefaultModelName(undefined) && !MN.isDefaultModelName('Bracket'));
+  fs.writeFileSync(path.join(mdir, 'Hook.soma'), '');
+  fs.writeFileSync(path.join(mdir, 'Hook 2.soma'), '');
+  check('Free file name: taken names get a number', MN.freeFileName(mdir, 'Hook', '.soma') === 'Hook 3.soma' && MN.freeFileName(mdir, 'Clip', '.soma') === 'Clip.soma');
+
   // Werte aus dem Parameter-Panel (parameters.json): lesen, prüfen, schreiben, beim letzten Eintrag die Datei entfernen
   const pmOut = path.join(tmp, 'params.mjs');
   await build({ entryPoints: [path.join(APP, 'src', 'main', 'params.ts')], outfile: pmOut, bundle: true, platform: 'node', format: 'esm', logLevel: 'silent' });
