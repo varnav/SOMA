@@ -283,6 +283,16 @@ def mesh_tolerances(shapes):
     return model, [max(model, d * TOL_PER_MM) for d in diags]
 
 
+def _free_name(name, taken):
+    """`name` as an ASCII name nothing in `taken` has yet (with _2, _3 ... if needed), and takes it."""
+    base = free = registry.ascii_name(name)
+    i = 2
+    while free in taken:
+        free, i = f"{base}_{i}", i + 1
+    taken.add(free)
+    return free
+
+
 def _assembly(name, items, taken):
     """Baugruppe aus Teilen mit Gruppenpfad, von unten nach oben gebaut (cq.Assembly kopiert beim Hinzufuegen).
     Gruppennamen werden ASCII und eindeutig, wie die Teilnamen (der STEP-Export verlangt beides)."""
@@ -295,11 +305,7 @@ def _assembly(name, items, taken):
         if groups and groups[0] not in order:
             order.append(groups[0])
     for seg in order:
-        sub_name = registry.ascii_name(seg)
-        base, i = sub_name, 2
-        while sub_name in taken:
-            sub_name, i = f"{base}_{i}", i + 1
-        taken.add(sub_name)
+        sub_name = _free_name(seg, taken)
         asm.add(_assembly(sub_name, [(g[1:], p) for g, p in items if g and g[0] == seg], taken), name=sub_name)
     return asm
 
@@ -308,8 +314,8 @@ def step_assembly(parts, project_name):
     """The model as one STEP assembly named after the model, for output/model.step and `soma export --assembly`
     (issue #11). Groups become sub-assemblies, references go under "Reference" (E34, before E73 "Referenz")."""
     taken = {p["step_name"] for p in parts} | {REFERENCE_GROUP}
-    root_name = registry.ascii_name(project_name)
-    taken.add(root_name)
+    # A model is often called like its main part ("Carabiner eye"): CadQuery refuses a part named like the assembly it is in
+    root_name = _free_name(project_name, taken)
     asm = _assembly(root_name, [(p.get("group", ()), p) for p in parts if p["role"] != "reference"], taken)
     refs = [p for p in parts if p["role"] == "reference"]
     if refs:

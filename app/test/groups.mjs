@@ -52,6 +52,20 @@ try {
   fs.mkdirSync(path.join(proj.dir, 'inputs'), { recursive: true });
   const made = py(MAKE_STEP(path.join(proj.dir, 'inputs', 'platine.step')));
   check('Test-STEP mit Unterbaugruppe angelegt', made.status === 0 && fs.existsSync(path.join(proj.dir, 'inputs', 'platine.step')), made.stderr.slice(-200));
+  // The model is called like one of its parts, like a group or like the group of the references: only the assembly gets a suffix
+  const named = py(`
+import cadquery as cq
+from soma import build
+box = cq.Workplane().box(1, 1, 1).val()
+part = lambda name, role="part", group=(): {"shape": box, "step_name": name, "role": role, "group": group, "color": (1, 0, 0)}
+parts = [part("Pad_eye"), part("Screw", group=("Hardware",)), part("Hook", "reference")]
+for name in ("Pad eye", "Screw", "Hook", "Hardware", "Reference", "Other"):
+    asm = build.step_assembly(parts, name)
+    names = [n for n, _ in asm.traverse()]  # asm.objects has the parts in groups as "Hardware/Screw"
+    print(asm.name, *[n for n in ("Pad_eye", "Screw", "Hook") if n in names])
+`);
+  check('Model named like a part, a group or the references: builds, the part names stay', named.stdout.trim().split(/\r?\n/).join('|')
+    === ['Pad_eye_2', 'Screw_2', 'Hook_2', 'Hardware', 'Reference_2', 'Other'].map((n) => `${n} Pad_eye Screw Hook`).join('|'), (named.stdout + named.stderr).slice(-300));
   fs.writeFileSync(path.join(proj.dir, 'model.py'), MODEL);
   await waitFor('Modell mit Gruppen gebaut', () => window.__t.status().state === 'ok' && window.__t.partCount() === 6, 90000).catch(() => {});
   const status = await ev(() => window.__t.status());

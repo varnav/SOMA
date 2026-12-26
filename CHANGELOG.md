@@ -26,6 +26,7 @@ the version is bumped.
 
 ### Fixed
 
+- A model saved under the name of one of its parts ("Carabiner eye" with a part "Carabiner eye") no longer fails to build with "Unique name is required". The part keeps its name, the assembly in the STEP file gets a number at the end.
 - `soma export --out` with the name of an existing file crashed with a Python error. It now writes that file when the name ends in the format's extension, and otherwise says that `--out` needs a folder.
 - External agents: a render that takes longer than 15 minutes (a long video) in a SOMA without a window (headless) is no longer cut off. The window counted the render as no work and ended itself as unused.
 - Linux: after saving a file in the editor, later changes to it by the agent or another program went unnoticed: no automatic build, the editor kept the old text. The app now watches each folder of the model itself (Node watches file by file on Linux and lost a file replaced on saving).
